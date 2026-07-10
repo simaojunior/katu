@@ -1,0 +1,164 @@
+//! Declarative TOML configuration loaded from `~/.config/katu/katu.toml`.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub ui: UiConfig,
+    pub ai: AiConfig,
+    pub bindings: Bindings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub theme: String,
+    pub status_bar: String,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: "minimal".into(),
+            status_bar: "hidden".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub context_directory: String,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            context_directory: "~/.katu/ai-contexts/".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Bindings {
+    pub prefix: String,
+    pub split_vertical: String,
+    pub split_horizontal: String,
+}
+
+impl Default for Bindings {
+    fn default() -> Self {
+        Self {
+            prefix: "ctrl+space".into(),
+            split_vertical: "prefix + v".into(),
+            split_horizontal: "prefix + h".into(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("failed to parse {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+}
+
+impl Config {
+    /// Default config file location (`~/.config/katu/katu.toml`).
+    pub fn default_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|dir| dir.join("katu").join("katu.toml"))
+    }
+
+    /// Loads the config file, falling back to defaults when it does not exist.
+    pub fn load() -> Result<Self, ConfigError> {
+        match Self::default_path() {
+            Some(path) if path.exists() => Self::load_from(&path),
+            _ => Ok(Self::default()),
+        }
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        toml::from_str(&raw).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// AI context directory with `~` expanded.
+    pub fn ai_context_dir(&self) -> PathBuf {
+        expand_tilde(&self.ai.context_directory)
+    }
+}
+
+/// Expands a leading `~/` to the user's home directory.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_prd() {
+        let config = Config::default();
+        assert_eq!(config.ui.theme, "minimal");
+        assert_eq!(config.ui.status_bar, "hidden");
+        assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
+        assert_eq!(config.bindings.prefix, "ctrl+space");
+    }
+
+    #[test]
+    fn parses_prd_example() {
+        let raw = r#"
+            [ui]
+            theme = "minimal"
+            status_bar = "hidden"
+
+            [ai]
+            context_directory = "~/.katu/ai-contexts/"
+
+            [bindings]
+            prefix = "ctrl+space"
+            split_vertical = "prefix + v"
+            split_horizontal = "prefix + h"
+        "#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn partial_config_keeps_defaults() {
+        let config: Config = toml::from_str("[ui]\ntheme = \"dark\"\n").unwrap();
+        assert_eq!(config.ui.theme, "dark");
+        assert_eq!(config.ui.status_bar, "hidden");
+        assert_eq!(config.bindings, Bindings::default());
+    }
+
+    #[test]
+    fn expands_tilde() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_tilde("~/.katu"), home.join(".katu"));
+        assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
+    }
+}

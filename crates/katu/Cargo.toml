@@ -1,0 +1,21 @@
+[package]
+name = "katu"
+description = "A minimalist terminal multiplexer with first-class AI context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+katu-core.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+portable-pty.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
