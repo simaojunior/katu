@@ -1,0 +1,10 @@
+# Rust
+/target/
+
+# Nix / direnv
+.direnv/
+result
+
+# Editor
+.idea/
+.vscode/
