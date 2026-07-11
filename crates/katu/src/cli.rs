@@ -1,5 +1,6 @@
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
+use katu_core::protocol::SessionCommand;
 
 use crate::{client, server};
 
@@ -50,14 +51,16 @@ pub enum Command {
         #[arg(long)]
         session: Option<String>,
     },
-    /// Split the current pane (planned for v0.2)
+    /// Split the current pane (side by side by default)
     Split {
+        /// Vertical divider: panes end up side by side (default)
         #[arg(long, conflicts_with = "horizontal")]
         vertical: bool,
+        /// Horizontal divider: panes end up stacked
         #[arg(long)]
         horizontal: bool,
     },
-    /// Manage windows (planned for v0.2)
+    /// Manage windows
     Window {
         #[command(subcommand)]
         command: WindowCommand,
@@ -82,12 +85,14 @@ pub fn run() -> Result<()> {
         Some(Command::List) => client::list(),
         Some(Command::Stop { name, all }) => client::stop(name, all),
         Some(Command::Capture { pane, session }) => client::capture(session, pane),
-        Some(Command::Split { .. }) => {
-            bail!("pane splits are not implemented yet (planned for v0.2)")
-        }
-        Some(Command::Window { .. }) => {
-            bail!("multiple windows are not implemented yet (planned for v0.2)")
-        }
+        Some(Command::Split { horizontal, .. }) => client::command(if horizontal {
+            SessionCommand::SplitHorizontal
+        } else {
+            SessionCommand::SplitVertical
+        }),
+        Some(Command::Window {
+            command: WindowCommand::New,
+        }) => client::command(SessionCommand::NewWindow),
         Some(Command::Server) => server::run(),
     }
 }

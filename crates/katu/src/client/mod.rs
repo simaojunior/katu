@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use katu_core::protocol::{Request, Response};
+use katu_core::protocol::{Request, Response, SessionCommand};
 use katu_core::session::SessionInfo;
 use katu_core::{paths, timefmt, validate_session_name, DEFAULT_SESSION_NAME, ENV_SESSION};
 
@@ -107,6 +107,20 @@ pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
             std::io::stdout().write_all(content.as_bytes())?;
             Ok(())
         }
+        Response::Error { message } => bail!(message),
+        _ => bail!("unexpected server response"),
+    }
+}
+
+/// Runs a workspace command (split, new window) in the current session.
+pub fn command(command: SessionCommand) -> Result<()> {
+    let name = std::env::var(ENV_SESSION)
+        .context("not inside a katu session; workspace commands act on the current session")?;
+    let mut stream =
+        UnixStream::connect(paths::socket_path()).context("the katu server is not running")?;
+    send_request(&mut stream, &Request::Command { name, command })?;
+    match read_response(&mut stream)? {
+        Response::Ok { .. } => Ok(()),
         Response::Error { message } => bail!(message),
         _ => bail!("unexpected server response"),
     }
@@ -226,7 +240,12 @@ fn read_response(stream: &mut UnixStream) -> Result<Response> {
 }
 
 fn terminal_size() -> (u16, u16) {
-    crossterm::terminal::size().unwrap_or((80, 24))
+    // Some ptys report 0×0 (e.g. `script` without a controlling terminal);
+    // treat that as unknown rather than creating a degenerate session.
+    match crossterm::terminal::size() {
+        Ok((cols, rows)) if cols > 0 && rows > 0 => (cols, rows),
+        _ => (80, 24),
+    }
 }
 
 fn current_dir() -> String {

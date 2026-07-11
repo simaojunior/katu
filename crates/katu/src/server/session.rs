@@ -1,85 +1,520 @@
-//! A single session: a shell running in a PTY, its scrollback, and the
-//! channels bridging it to attached clients.
+//! A session as an actor task: it owns the windows, panes, PTYs, and vt100
+//! grids, and serializes every mutation through one message channel. Pane
+//! reader threads, connection tasks, and CLI commands all talk to it via
+//! [`SessionHandle`]; the actor renders after each message batch and
+//! broadcasts the bytes to attached clients.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use katu_core::config::StatusBar;
+use katu_core::protocol::SessionCommand;
 use katu_core::session::SessionInfo;
 use katu_core::{timefmt, ENV_AI_CONTEXT, ENV_SESSION};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use tokio::sync::{broadcast, mpsc};
-use tracing::debug;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tracing::{debug, info, warn};
 
-/// Retained scrollback per session. Kept modest to honor the low-memory
-/// goal (PRD §5.3); trimming may cut an escape sequence at the very start
-/// of a replay, which the next full repaint corrects.
-const SCROLLBACK_LIMIT: usize = 256 * 1024;
+use super::layout::{self, Node, PaneId, Rect, Removed, SplitDir};
+use super::render;
 
-/// Buffered output chunks per attached client before it starts skipping.
+/// Buffered rendered chunks per attached client before it starts skipping.
 const OUTPUT_CHANNEL_CAPACITY: usize = 256;
 
-/// Scrollback and the broadcast sender live under one lock so subscribing
-/// (snapshot + subscribe) is atomic with respect to the PTY reader thread.
-struct Output {
-    scrollback: Vec<u8>,
-    /// Dropped (set to `None`) when the PTY reaches EOF, which closes every
-    /// subscriber's receiver and ends their attach loops.
-    tx: Option<broadcast::Sender<Vec<u8>>>,
+/// Messages handled per render pass; keeps bursts from starving clients.
+const MSG_BATCH: usize = 64;
+
+/// Smallest session size the server will honor; tiny grids make terminal
+/// emulation degenerate (every character wraps).
+const MIN_SIZE: (u16, u16) = (10, 3);
+
+fn clamp_size(cols: u16, rows: u16) -> (u16, u16) {
+    (cols.max(MIN_SIZE.0), rows.max(MIN_SIZE.1))
 }
 
-pub struct Session {
+/// Metadata readable without going through the actor.
+pub struct SharedMeta {
+    pub id: u64,
     pub name: String,
     pub created_unix: u64,
     pub ai_context_path: PathBuf,
     last_activity_unix: AtomicU64,
     attached_clients: AtomicU32,
-    output: Arc<Mutex<Output>>,
-    input_tx: std::sync::mpsc::Sender<Vec<u8>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    windows: AtomicU32,
 }
 
-impl Session {
-    /// Spawns the user's shell in a fresh PTY with the session's AI context
-    /// exposed through `KATU_AI_CONTEXT` (PRD §4.3).
-    pub fn spawn(
-        name: &str,
-        cwd: &str,
+pub enum SessionMsg {
+    PaneOutput(PaneId, Vec<u8>),
+    PaneExited(PaneId),
+    Input(Vec<u8>),
+    Resize {
         cols: u16,
         rows: u16,
-        ai_context_dir: &Path,
-        exit_tx: mpsc::UnboundedSender<String>,
-    ) -> Result<Arc<Self>> {
+    },
+    Command(SessionCommand),
+    Attach {
+        cols: u16,
+        rows: u16,
+        reply: oneshot::Sender<(broadcast::Receiver<Vec<u8>>, Vec<u8>)>,
+    },
+    Capture {
+        pane: u32,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Kill,
+}
+
+#[derive(Clone)]
+pub struct SessionHandle {
+    pub shared: Arc<SharedMeta>,
+    msg_tx: mpsc::UnboundedSender<SessionMsg>,
+}
+
+impl SessionHandle {
+    /// Subscribes to session output; the byte payload is a full repaint of
+    /// the current screen. `None` when the session has already ended.
+    pub async fn attach(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Option<(broadcast::Receiver<Vec<u8>>, Vec<u8>)> {
+        let (reply, rx) = oneshot::channel();
+        self.msg_tx
+            .send(SessionMsg::Attach { cols, rows, reply })
+            .ok()?;
+        rx.await.ok()
+    }
+
+    pub fn input(&self, bytes: Vec<u8>) {
+        self.touch();
+        let _ = self.msg_tx.send(SessionMsg::Input(bytes));
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.msg_tx.send(SessionMsg::Resize { cols, rows });
+    }
+
+    pub fn command(&self, command: SessionCommand) {
+        self.touch();
+        let _ = self.msg_tx.send(SessionMsg::Command(command));
+    }
+
+    pub fn kill(&self) {
+        let _ = self.msg_tx.send(SessionMsg::Kill);
+    }
+
+    /// False once the actor task has ended (or crashed); the server drops
+    /// dead handles lazily.
+    pub fn is_alive(&self) -> bool {
+        !self.msg_tx.is_closed()
+    }
+
+    pub async fn capture(&self, pane: u32) -> Result<String, String> {
+        let (reply, rx) = oneshot::channel();
+        self.msg_tx
+            .send(SessionMsg::Capture { pane, reply })
+            .map_err(|_| "session has already ended".to_string())?;
+        rx.await
+            .map_err(|_| "session has already ended".to_string())?
+    }
+
+    pub fn client_attached(&self) {
+        self.shared.attached_clients.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+    }
+
+    pub fn client_detached(&self) {
+        self.shared.attached_clients.fetch_sub(1, Ordering::SeqCst);
+        self.touch();
+    }
+
+    pub fn last_activity_unix(&self) -> u64 {
+        self.shared.last_activity_unix.load(Ordering::SeqCst)
+    }
+
+    pub fn info(&self) -> SessionInfo {
+        SessionInfo {
+            name: self.shared.name.clone(),
+            windows: self.shared.windows.load(Ordering::SeqCst),
+            attached_clients: self.shared.attached_clients.load(Ordering::SeqCst),
+            created_unix: self.shared.created_unix,
+            last_activity_unix: self.last_activity_unix(),
+            ai_context_active: std::fs::metadata(&self.shared.ai_context_path)
+                .map(|meta| meta.len() > 0)
+                .unwrap_or(false),
+        }
+    }
+
+    fn touch(&self) {
+        self.shared
+            .last_activity_unix
+            .store(timefmt::now_unix(), Ordering::SeqCst);
+    }
+}
+
+/// Spawns the session's first pane and starts the actor task.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn(
+    id: u64,
+    name: &str,
+    cwd: &str,
+    cols: u16,
+    rows: u16,
+    ai_context_dir: &Path,
+    status_bar: StatusBar,
+    exit_tx: mpsc::UnboundedSender<(String, u64)>,
+) -> Result<SessionHandle> {
+    let ai_context_path = ai_context_dir.join(format!("{name}.json"));
+    ensure_private_file(&ai_context_path)?;
+
+    let now = timefmt::now_unix();
+    let shared = Arc::new(SharedMeta {
+        id,
+        name: name.to_string(),
+        created_unix: now,
+        ai_context_path,
+        last_activity_unix: AtomicU64::new(now),
+        attached_clients: AtomicU32::new(0),
+        windows: AtomicU32::new(1),
+    });
+
+    let (msg_tx, msg_rx) = mpsc::unbounded_channel();
+    let (output_tx, _) = broadcast::channel(OUTPUT_CHANNEL_CAPACITY);
+    let mut actor = SessionActor {
+        shared: Arc::clone(&shared),
+        status_bar,
+        shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()),
+        default_cwd: cwd.to_string(),
+        size: clamp_size(cols, rows),
+        windows: Vec::new(),
+        active_window: 0,
+        panes: HashMap::new(),
+        next_pane_id: 1,
+        output_tx,
+        msg_tx: msg_tx.clone(),
+        exit_tx,
+    };
+    let area = actor.pane_area();
+    let first = actor.spawn_pane(area, cwd)?;
+    actor.windows.push(Window {
+        root: Node::Leaf(first),
+        active: first,
+    });
+    tokio::spawn(actor.run(msg_rx));
+
+    Ok(SessionHandle { shared, msg_tx })
+}
+
+struct Window {
+    root: Node,
+    active: PaneId,
+}
+
+struct Pane {
+    parser: vt100::Parser,
+    rows: u16,
+    cols: u16,
+    input_tx: std::sync::mpsc::Sender<Vec<u8>>,
+    master: Box<dyn MasterPty + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    pid: Option<u32>,
+}
+
+impl Pane {
+    /// Feeds PTY output into the grid. vt100 has arithmetic edge cases
+    /// (e.g. wrap-after-shrink), and a parser panic must never take the
+    /// whole session daemon down, so a crashed grid is rebuilt blank and
+    /// repaired by the application's next repaint.
+    fn process(&mut self, bytes: &[u8]) {
+        let parser = &mut self.parser;
+        let crashed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(bytes)))
+                .is_err();
+        if crashed {
+            warn!("terminal parser crashed; resetting pane grid");
+            self.parser = vt100::Parser::new(self.rows, self.cols, 0);
+        }
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) {
+        self.rows = rows;
+        self.cols = cols;
+        let parser = &mut self.parser;
+        let crashed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.set_size(rows, cols)))
+                .is_err();
+        if crashed {
+            warn!("terminal parser crashed on resize; resetting pane grid");
+            self.parser = vt100::Parser::new(rows, cols, 0);
+        }
+        let _ = self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+}
+
+#[derive(Default)]
+struct RenderPlan {
+    full: bool,
+    panes: HashSet<PaneId>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Flow {
+    Continue,
+    End,
+}
+
+struct SessionActor {
+    shared: Arc<SharedMeta>,
+    status_bar: StatusBar,
+    shell: String,
+    default_cwd: String,
+    /// Rendered screen size (cols, rows); the most recent attach or
+    /// resize wins.
+    size: (u16, u16),
+    windows: Vec<Window>,
+    active_window: usize,
+    panes: HashMap<PaneId, Pane>,
+    next_pane_id: PaneId,
+    output_tx: broadcast::Sender<Vec<u8>>,
+    msg_tx: mpsc::UnboundedSender<SessionMsg>,
+    exit_tx: mpsc::UnboundedSender<(String, u64)>,
+}
+
+impl SessionActor {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<SessionMsg>) {
+        info!(name = %self.shared.name, "session started");
+        'live: while let Some(first) = rx.recv().await {
+            let mut batch = vec![first];
+            while batch.len() < MSG_BATCH {
+                match rx.try_recv() {
+                    Ok(msg) => batch.push(msg),
+                    Err(_) => break,
+                }
+            }
+            let mut plan = RenderPlan::default();
+            for msg in batch {
+                if self.handle(msg, &mut plan) == Flow::End {
+                    break 'live;
+                }
+            }
+            self.emit(&plan);
+        }
+        let _ = self
+            .exit_tx
+            .send((self.shared.name.clone(), self.shared.id));
+        info!(name = %self.shared.name, "session ended");
+    }
+
+    fn handle(&mut self, msg: SessionMsg, plan: &mut RenderPlan) -> Flow {
+        match msg {
+            SessionMsg::PaneOutput(id, bytes) => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.process(&bytes);
+                    if layout::contains(&self.windows[self.active_window].root, id) {
+                        plan.panes.insert(id);
+                    }
+                }
+            }
+            SessionMsg::PaneExited(id) => {
+                if self.remove_pane(id) {
+                    return Flow::End;
+                }
+                plan.full = true;
+            }
+            SessionMsg::Input(bytes) => {
+                let active = self.windows[self.active_window].active;
+                if let Some(pane) = self.panes.get(&active) {
+                    let _ = pane.input_tx.send(bytes);
+                }
+            }
+            SessionMsg::Resize { cols, rows } => {
+                let size = clamp_size(cols, rows);
+                if size != self.size {
+                    self.size = size;
+                    self.relayout();
+                    plan.full = true;
+                }
+            }
+            SessionMsg::Command(command) => self.command(command, plan),
+            SessionMsg::Attach { cols, rows, reply } => {
+                let size = clamp_size(cols, rows);
+                if size != self.size {
+                    self.size = size;
+                    self.relayout();
+                    // Everyone already attached repaints at the new size.
+                    plan.full = true;
+                }
+                let backlog = self.full_render();
+                let _ = reply.send((self.output_tx.subscribe(), backlog));
+            }
+            SessionMsg::Capture { pane, reply } => {
+                let _ = reply.send(self.capture(pane));
+            }
+            SessionMsg::Kill => {
+                for pane in self.panes.values_mut() {
+                    let _ = pane.killer.kill();
+                }
+            }
+        }
+        Flow::Continue
+    }
+
+    fn command(&mut self, command: SessionCommand, plan: &mut RenderPlan) {
+        match command {
+            SessionCommand::SplitVertical => self.split(SplitDir::Vertical, plan),
+            SessionCommand::SplitHorizontal => self.split(SplitDir::Horizontal, plan),
+            SessionCommand::NewWindow => {
+                let cwd = self.pane_cwd(self.windows[self.active_window].active);
+                let area = self.pane_area();
+                match self.spawn_pane(area, &cwd) {
+                    Ok(id) => {
+                        self.windows.push(Window {
+                            root: Node::Leaf(id),
+                            active: id,
+                        });
+                        self.active_window = self.windows.len() - 1;
+                        self.sync_window_count();
+                        // Opening window 2 can reveal the status line, which
+                        // shrinks every pane by a row.
+                        self.relayout();
+                        plan.full = true;
+                    }
+                    Err(err) => warn!(%err, "failed to open window"),
+                }
+            }
+            SessionCommand::NextWindow => {
+                if self.windows.len() > 1 {
+                    self.active_window = (self.active_window + 1) % self.windows.len();
+                    plan.full = true;
+                }
+            }
+            SessionCommand::PrevWindow => {
+                if self.windows.len() > 1 {
+                    self.active_window =
+                        (self.active_window + self.windows.len() - 1) % self.windows.len();
+                    plan.full = true;
+                }
+            }
+            SessionCommand::SelectWindow { index } => {
+                let idx = index.saturating_sub(1) as usize;
+                if idx < self.windows.len() && idx != self.active_window {
+                    self.active_window = idx;
+                    plan.full = true;
+                }
+            }
+            SessionCommand::FocusNextPane => {
+                let window = &mut self.windows[self.active_window];
+                let leaves = layout::leaves(&window.root);
+                if leaves.len() > 1 {
+                    let pos = leaves
+                        .iter()
+                        .position(|&id| id == window.active)
+                        .unwrap_or(0);
+                    window.active = leaves[(pos + 1) % leaves.len()];
+                    plan.full = true;
+                }
+            }
+        }
+    }
+
+    fn split(&mut self, dir: SplitDir, plan: &mut RenderPlan) {
+        let area = self.pane_area();
+        let (target, rect) = {
+            let window = &self.windows[self.active_window];
+            let regions = layout::regions(&window.root, area);
+            match regions.panes.iter().find(|(id, _)| *id == window.active) {
+                Some(&(id, rect)) => (id, rect),
+                None => return,
+            }
+        };
+        if !layout::can_split(rect, dir) {
+            debug!(name = %self.shared.name, "pane too small to split");
+            return;
+        }
+        let cwd = self.pane_cwd(target);
+        match self.spawn_pane(rect, &cwd) {
+            Ok(new_pane) => {
+                let window = &mut self.windows[self.active_window];
+                layout::split_leaf(&mut window.root, target, dir, new_pane);
+                window.active = new_pane;
+                self.relayout();
+                plan.full = true;
+            }
+            Err(err) => warn!(%err, "failed to split pane"),
+        }
+    }
+
+    /// Removes a dead pane; returns true when the session is over.
+    fn remove_pane(&mut self, id: PaneId) -> bool {
+        if self.panes.remove(&id).is_none() {
+            return false;
+        }
+        let Some(idx) = self
+            .windows
+            .iter()
+            .position(|window| layout::contains(&window.root, id))
+        else {
+            return false;
+        };
+        match layout::remove_leaf(&mut self.windows[idx].root, id) {
+            Removed::WholeWindow => {
+                self.windows.remove(idx);
+                self.sync_window_count();
+                if self.windows.is_empty() {
+                    return true;
+                }
+                if self.active_window >= self.windows.len() {
+                    self.active_window = self.windows.len() - 1;
+                }
+            }
+            Removed::Collapsed => {
+                let window = &mut self.windows[idx];
+                if window.active == id {
+                    window.active = layout::leaves(&window.root)[0];
+                }
+            }
+            Removed::NotFound => {}
+        }
+        self.relayout();
+        false
+    }
+
+    fn spawn_pane(&mut self, rect: Rect, cwd: &str) -> Result<PaneId> {
+        let id = self.next_pane_id;
+        self.next_pane_id += 1;
+
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
-                rows,
-                cols,
+                rows: rect.rows,
+                cols: rect.cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
             .context("failed to open pty")?;
 
-        let ai_context_path = ai_context_dir.join(format!("{name}.json"));
-        ensure_private_file(&ai_context_path)?;
-
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-        let mut cmd = CommandBuilder::new(&shell);
+        let mut cmd = CommandBuilder::new(&self.shell);
         if Path::new(cwd).is_dir() {
             cmd.cwd(cwd);
         }
-        cmd.env(ENV_SESSION, name);
-        cmd.env(ENV_AI_CONTEXT, &ai_context_path);
+        cmd.env(ENV_SESSION, &self.shared.name);
+        cmd.env(ENV_AI_CONTEXT, &self.shared.ai_context_path);
 
         let mut child = pair
             .slave
             .spawn_command(cmd)
-            .with_context(|| format!("failed to spawn {shell}"))?;
+            .with_context(|| format!("failed to spawn {}", self.shell))?;
         drop(pair.slave);
 
         let mut pty_reader = pair
@@ -91,41 +526,30 @@ impl Session {
             .take_writer()
             .context("failed to take pty writer")?;
         let killer = child.clone_killer();
+        let pid = child.process_id();
 
-        let (output_tx, _) = broadcast::channel(OUTPUT_CHANNEL_CAPACITY);
-        let output = Arc::new(Mutex::new(Output {
-            scrollback: Vec::new(),
-            tx: Some(output_tx),
-        }));
-
-        // PTY output → scrollback + attached clients.
+        // PTY output → actor.
         {
-            let output = Arc::clone(&output);
-            let name = name.to_string();
+            let tx = self.msg_tx.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 8192];
                 loop {
                     match pty_reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            let mut out = output.lock().expect("output lock poisoned");
-                            out.scrollback.extend_from_slice(&buf[..n]);
-                            if out.scrollback.len() > SCROLLBACK_LIMIT {
-                                let excess = out.scrollback.len() - SCROLLBACK_LIMIT;
-                                out.scrollback.drain(..excess);
-                            }
-                            if let Some(tx) = &out.tx {
-                                let _ = tx.send(buf[..n].to_vec());
+                            if tx
+                                .send(SessionMsg::PaneOutput(id, buf[..n].to_vec()))
+                                .is_err()
+                            {
+                                break;
                             }
                         }
                     }
                 }
-                output.lock().expect("output lock poisoned").tx = None;
-                debug!(%name, "pty reader finished");
             });
         }
 
-        // Client input → PTY.
+        // Actor → PTY input.
         let (input_tx, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             while let Ok(bytes) = input_rx.recv() {
@@ -136,91 +560,168 @@ impl Session {
             }
         });
 
-        // Reap the shell and tell the server the session is gone.
+        // Reap the shell and tell the actor the pane is gone.
         {
-            let name = name.to_string();
+            let tx = self.msg_tx.clone();
             std::thread::spawn(move || {
                 let _ = child.wait();
-                let _ = exit_tx.send(name);
+                let _ = tx.send(SessionMsg::PaneExited(id));
             });
         }
 
-        let now = timefmt::now_unix();
-        Ok(Arc::new(Self {
-            name: name.to_string(),
-            created_unix: now,
-            ai_context_path,
-            last_activity_unix: AtomicU64::new(now),
-            attached_clients: AtomicU32::new(0),
-            output,
-            input_tx,
-            master: Mutex::new(pair.master),
-            killer: Mutex::new(killer),
-        }))
+        let parser = vt100::Parser::new(rect.rows, rect.cols, 0);
+        self.panes.insert(
+            id,
+            Pane {
+                parser,
+                rows: rect.rows,
+                cols: rect.cols,
+                input_tx,
+                master: pair.master,
+                killer,
+                pid,
+            },
+        );
+        Ok(id)
     }
 
-    /// Returns a live output receiver plus the scrollback accumulated so
-    /// far, or `None` when the session has already ended.
-    pub fn subscribe(&self) -> Option<(broadcast::Receiver<Vec<u8>>, Vec<u8>)> {
-        let output = self.output.lock().expect("output lock poisoned");
-        let rx = output.tx.as_ref()?.subscribe();
-        Some((rx, output.scrollback.clone()))
+    /// The working directory for a new pane: the current directory of the
+    /// pane it splits from (via /proc), or the session's original one.
+    fn pane_cwd(&self, id: PaneId) -> String {
+        if let Some(pid) = self.panes.get(&id).and_then(|pane| pane.pid) {
+            if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                return path.to_string_lossy().into_owned();
+            }
+        }
+        self.default_cwd.clone()
     }
 
-    pub fn capture(&self) -> String {
-        let output = self.output.lock().expect("output lock poisoned");
-        String::from_utf8_lossy(&output.scrollback).into_owned()
-    }
-
-    pub fn write_input(&self, bytes: Vec<u8>) {
-        self.touch();
-        let _ = self.input_tx.send(bytes);
-    }
-
-    pub fn resize(&self, cols: u16, rows: u16) {
-        let master = self.master.lock().expect("master lock poisoned");
-        let _ = master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
-    }
-
-    pub fn kill(&self) {
-        let _ = self.killer.lock().expect("killer lock poisoned").kill();
-    }
-
-    pub fn client_attached(&self) {
-        self.attached_clients.fetch_add(1, Ordering::SeqCst);
-        self.touch();
-    }
-
-    pub fn client_detached(&self) {
-        self.attached_clients.fetch_sub(1, Ordering::SeqCst);
-        self.touch();
-    }
-
-    pub fn last_activity_unix(&self) -> u64 {
-        self.last_activity_unix.load(Ordering::SeqCst)
-    }
-
-    pub fn info(&self) -> SessionInfo {
-        SessionInfo {
-            name: self.name.clone(),
-            windows: 1,
-            attached_clients: self.attached_clients.load(Ordering::SeqCst),
-            created_unix: self.created_unix,
-            last_activity_unix: self.last_activity_unix(),
-            ai_context_active: std::fs::metadata(&self.ai_context_path)
-                .map(|meta| meta.len() > 0)
-                .unwrap_or(false),
+    fn status_visible(&self) -> bool {
+        match self.status_bar {
+            StatusBar::Visible => true,
+            StatusBar::Hidden => false,
+            StatusBar::Auto => self.windows.len() > 1,
         }
     }
 
-    fn touch(&self) {
-        self.last_activity_unix
-            .store(timefmt::now_unix(), Ordering::SeqCst);
+    fn pane_area(&self) -> Rect {
+        let (cols, rows) = self.size;
+        let rows = if self.status_visible() {
+            rows.saturating_sub(1)
+        } else {
+            rows
+        };
+        Rect {
+            x: 0,
+            y: 0,
+            cols,
+            rows: rows.max(1),
+        }
+    }
+
+    /// Resizes every pane's PTY and grid to its current rectangle.
+    fn relayout(&mut self) {
+        let area = self.pane_area();
+        for window in &self.windows {
+            for (id, rect) in layout::regions(&window.root, area).panes {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.resize(rect.rows, rect.cols);
+                }
+            }
+        }
+    }
+
+    fn sync_window_count(&self) {
+        self.shared
+            .windows
+            .store(self.windows.len() as u32, Ordering::SeqCst);
+    }
+
+    fn emit(&self, plan: &RenderPlan) {
+        if self.output_tx.receiver_count() == 0 {
+            return;
+        }
+        let bytes = if plan.full {
+            self.full_render()
+        } else if !plan.panes.is_empty() {
+            self.render_dirty(&plan.panes)
+        } else {
+            return;
+        };
+        let _ = self.output_tx.send(bytes);
+    }
+
+    fn full_render(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(8192);
+        render::begin_full(&mut buf);
+        let area = self.pane_area();
+        let regions = layout::regions(&self.windows[self.active_window].root, area);
+        for (id, rect) in &regions.panes {
+            if let Some(pane) = self.panes.get(id) {
+                render::draw_pane(&mut buf, pane.parser.screen(), *rect);
+            }
+        }
+        for border in &regions.borders {
+            render::draw_border(&mut buf, border);
+        }
+        if self.status_visible() {
+            render::draw_status(
+                &mut buf,
+                self.size.1.saturating_sub(1),
+                self.size.0,
+                &self.shared.name,
+                self.windows.len(),
+                self.active_window,
+            );
+        }
+        self.place_active_cursor(&mut buf, &regions);
+        buf
+    }
+
+    fn render_dirty(&self, dirty: &HashSet<PaneId>) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(4096);
+        buf.extend_from_slice(b"\x1b[?25l");
+        let area = self.pane_area();
+        let regions = layout::regions(&self.windows[self.active_window].root, area);
+        for (id, rect) in &regions.panes {
+            if dirty.contains(id) {
+                if let Some(pane) = self.panes.get(id) {
+                    render::draw_pane(&mut buf, pane.parser.screen(), *rect);
+                }
+            }
+        }
+        self.place_active_cursor(&mut buf, &regions);
+        buf
+    }
+
+    fn place_active_cursor(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
+        let window = &self.windows[self.active_window];
+        if let Some((_, rect)) = regions.panes.iter().find(|(id, _)| *id == window.active) {
+            if let Some(pane) = self.panes.get(&window.active) {
+                render::place_cursor(buf, pane.parser.screen(), *rect);
+            }
+        }
+    }
+
+    /// Visible text of a pane, numbered 1-based in layout order within the
+    /// active window.
+    fn capture(&self, pane: u32) -> Result<String, String> {
+        let window = &self.windows[self.active_window];
+        let leaves = layout::leaves(&window.root);
+        let id = pane
+            .checked_sub(1)
+            .and_then(|idx| leaves.get(idx as usize))
+            .ok_or_else(|| {
+                format!(
+                    "pane {pane} does not exist; the active window has {} pane(s)",
+                    leaves.len()
+                )
+            })?;
+        Ok(self
+            .panes
+            .get(id)
+            .map(|pane| pane.parser.screen().contents())
+            .unwrap_or_default())
     }
 }
 

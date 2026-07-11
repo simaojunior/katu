@@ -1,32 +1,38 @@
-//! The resilient background daemon: owns PTY sessions, accepts client
-//! connections on a Unix socket, and streams session output to attached
-//! clients. Exits automatically when the last session ends.
+//! The resilient background daemon: owns sessions (each an actor task with
+//! its own windows and panes), accepts client connections on a Unix socket,
+//! and streams rendered session output to attached clients. Exits
+//! automatically when the last session ends.
 
+mod layout;
+mod render;
 mod session;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
 use katu_core::config::Config;
-use katu_core::protocol::{frame, Request, Response};
+use katu_core::protocol::{frame, Request, Response, SessionCommand};
 use katu_core::session::SessionInfo;
 use katu_core::{paths, DEFAULT_SESSION_NAME};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::sync::Notify;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 
-use session::Session;
+use session::SessionHandle;
 
 struct State {
     config: Config,
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    sessions: Mutex<HashMap<String, SessionHandle>>,
     shutdown: Notify,
-    exit_tx: mpsc::UnboundedSender<String>,
+    exit_tx: mpsc::UnboundedSender<(String, u64)>,
+    next_session_id: AtomicU64,
 }
 
 pub fn run() -> Result<()> {
@@ -80,6 +86,7 @@ async fn serve() -> Result<()> {
         sessions: Mutex::new(HashMap::new()),
         shutdown: Notify::new(),
         exit_tx,
+        next_session_id: AtomicU64::new(1),
     });
     info!(socket = %socket.display(), "katu server listening");
 
@@ -98,10 +105,14 @@ async fn serve() -> Result<()> {
                 Err(err) => error!(%err, "accept failed"),
             },
             exited = exit_rx.recv() => {
-                if let Some(name) = exited {
-                    info!(%name, "session exited");
+                if let Some((name, id)) = exited {
                     let mut sessions = state.sessions.lock().expect("sessions lock poisoned");
-                    sessions.remove(&name);
+                    // Only forget the session if it is the same incarnation;
+                    // the name may have been reused already.
+                    if sessions.get(&name).is_some_and(|h| h.shared.id == id) {
+                        sessions.remove(&name);
+                        info!(%name, "session removed");
+                    }
                     if sessions.is_empty() {
                         info!("last session ended; shutting down");
                         break;
@@ -118,10 +129,10 @@ async fn serve() -> Result<()> {
 
     let sessions: Vec<_> = {
         let mut map = state.sessions.lock().expect("sessions lock poisoned");
-        map.drain().map(|(_, session)| session).collect()
+        map.drain().map(|(_, handle)| handle).collect()
     };
-    for session in &sessions {
-        session.kill();
+    for handle in &sessions {
+        handle.kill();
     }
     let _ = std::fs::remove_file(&socket);
     info!("katu server stopped");
@@ -163,7 +174,22 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             respond(&mut writer, &response).await
         }
         Request::Capture { name, pane } => {
-            let response = capture_session(&state, &name, pane);
+            let response = capture_session(&state, &name, pane).await;
+            respond(&mut writer, &response).await
+        }
+        Request::Command { name, command } => {
+            let handle = lookup(&state, &name);
+            let response = match handle {
+                Some(handle) => {
+                    handle.command(command);
+                    Response::Ok {
+                        message: String::new(),
+                    }
+                }
+                None => Response::Error {
+                    message: format!("no session named '{name}'"),
+                },
+            };
             respond(&mut writer, &response).await
         }
         Request::Start {
@@ -173,18 +199,13 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             rows,
             detached,
         } => {
-            if state
-                .sessions
-                .lock()
-                .expect("sessions lock poisoned")
-                .contains_key(&name)
-            {
+            if lookup(&state, &name).is_some() {
                 let message = format!("session '{name}' already exists; use `katu join {name}`");
                 respond(&mut writer, &Response::Error { message }).await?;
                 return Ok(());
             }
-            let session = match create_session(&state, &name, &cwd, cols, rows) {
-                Ok(session) => session,
+            let handle = match create_session(&state, &name, &cwd, cols, rows) {
+                Ok(handle) => handle,
                 Err(err) => {
                     let message = format!("failed to start session '{name}': {err:#}");
                     respond(&mut writer, &Response::Error { message }).await?;
@@ -195,7 +216,7 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
                 let message = format!("session '{name}' created (join with `katu join {name}`)");
                 respond(&mut writer, &Response::Ok { message }).await
             } else {
-                attach_session(session, true, reader, writer, cols, rows).await
+                attach_session(handle, true, reader, writer, cols, rows).await
             }
         }
         Request::Attach {
@@ -205,18 +226,19 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             rows,
         } => {
             let existing = {
-                let sessions = state.sessions.lock().expect("sessions lock poisoned");
+                let mut sessions = state.sessions.lock().expect("sessions lock poisoned");
+                purge_dead(&mut sessions);
                 match &name {
                     Some(name) => sessions.get(name).cloned(),
                     // Smart default: most recently used session (PRD §4.2).
                     None => sessions
                         .values()
-                        .max_by_key(|s| s.last_activity_unix())
+                        .max_by_key(|handle| handle.last_activity_unix())
                         .cloned(),
                 }
             };
-            let (session, created) = match (existing, name) {
-                (Some(session), _) => (session, false),
+            let (handle, created) = match (existing, name) {
+                (Some(handle), _) => (handle, false),
                 (None, Some(name)) => {
                     let message =
                         format!("no session named '{name}'; start one with `katu start {name}`");
@@ -225,7 +247,7 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
                 }
                 (None, None) => {
                     match create_session(&state, DEFAULT_SESSION_NAME, &cwd, cols, rows) {
-                        Ok(session) => (session, true),
+                        Ok(handle) => (handle, true),
                         Err(err) => {
                             let message = format!("failed to create default session: {err:#}");
                             respond(&mut writer, &Response::Error { message }).await?;
@@ -234,9 +256,28 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
                     }
                 }
             };
-            attach_session(session, created, reader, writer, cols, rows).await
+            attach_session(handle, created, reader, writer, cols, rows).await
         }
     }
+}
+
+fn lookup(state: &Arc<State>, name: &str) -> Option<SessionHandle> {
+    let mut sessions = state.sessions.lock().expect("sessions lock poisoned");
+    purge_dead(&mut sessions);
+    sessions.get(name).cloned()
+}
+
+/// Drops handles whose actor task is gone. Normal removal happens through
+/// exit events; this is a safety net so a crashed session can never leave
+/// a ghost entry behind.
+fn purge_dead(sessions: &mut HashMap<String, SessionHandle>) {
+    sessions.retain(|name, handle| {
+        let alive = handle.is_alive();
+        if !alive {
+            warn!(%name, "dropping dead session handle");
+        }
+        alive
+    });
 }
 
 fn create_session(
@@ -245,23 +286,26 @@ fn create_session(
     cwd: &str,
     cols: u16,
     rows: u16,
-) -> Result<Arc<Session>> {
+) -> Result<SessionHandle> {
     katu_core::validate_session_name(name)?;
-    let session = Session::spawn(
+    let id = state.next_session_id.fetch_add(1, Ordering::SeqCst);
+    let handle = session::spawn(
+        id,
         name,
         cwd,
         cols,
         rows,
         &state.config.ai_context_dir(),
+        state.config.ui.status_bar,
         state.exit_tx.clone(),
     )?;
     state
         .sessions
         .lock()
         .expect("sessions lock poisoned")
-        .insert(name.to_string(), Arc::clone(&session));
+        .insert(name.to_string(), handle.clone());
     info!(%name, "session created");
-    Ok(session)
+    Ok(handle)
 }
 
 fn stop_session(state: &Arc<State>, name: Option<String>) -> Response {
@@ -287,89 +331,71 @@ fn stop_session(state: &Arc<State>, name: Option<String>) -> Response {
         }
     };
     match target {
-        Ok(session) => {
-            session.kill();
+        Ok(handle) => {
+            handle.kill();
             state
                 .sessions
                 .lock()
                 .expect("sessions lock poisoned")
-                .remove(&session.name);
-            info!(name = %session.name, "session stopped");
+                .remove(&handle.shared.name);
+            info!(name = %handle.shared.name, "session stopped");
             Response::Ok {
-                message: format!("session '{}' stopped", session.name),
+                message: format!("session '{}' stopped", handle.shared.name),
             }
         }
         Err(message) => Response::Error { message },
     }
 }
 
-fn capture_session(state: &Arc<State>, name: &str, pane: u32) -> Response {
-    if pane != 1 {
+async fn capture_session(state: &Arc<State>, name: &str, pane: u32) -> Response {
+    let Some(handle) = lookup(state, name) else {
         return Response::Error {
-            message: "only pane 1 exists (splits are planned for v0.2)".into(),
-        };
-    }
-    let session = state
-        .sessions
-        .lock()
-        .expect("sessions lock poisoned")
-        .get(name)
-        .cloned();
-    match session {
-        Some(session) => Response::Capture {
-            content: session.capture(),
-        },
-        None => Response::Error {
             message: format!("no session named '{name}'"),
-        },
+        };
+    };
+    match handle.capture(pane).await {
+        Ok(content) => Response::Capture { content },
+        Err(message) => Response::Error { message },
     }
 }
 
 fn list_sessions(state: &Arc<State>) -> Vec<SessionInfo> {
-    let mut sessions: Vec<_> = state
-        .sessions
-        .lock()
-        .expect("sessions lock poisoned")
-        .values()
-        .map(|session| session.info())
-        .collect();
+    let mut sessions: Vec<_> = {
+        let mut sessions = state.sessions.lock().expect("sessions lock poisoned");
+        purge_dead(&mut sessions);
+        sessions.values().map(|handle| handle.info()).collect()
+    };
     sessions.sort_by_key(|session| std::cmp::Reverse(session.last_activity_unix));
     sessions
 }
 
-/// Streams a session to one client: PTY output goes out raw, stdin/resize/
-/// detach frames come back in.
+/// Streams a session to one client: rendered output goes out, stdin/resize/
+/// command/detach frames come back in.
 async fn attach_session(
-    session: Arc<Session>,
+    handle: SessionHandle,
     created: bool,
     reader: BufReader<OwnedReadHalf>,
     mut writer: OwnedWriteHalf,
     cols: u16,
     rows: u16,
 ) -> Result<()> {
-    session.resize(cols, rows);
-    let (mut output_rx, backlog) = match session.subscribe() {
-        Some(subscription) => subscription,
-        None => {
-            let message = format!("session '{}' has already ended", session.name);
-            respond(&mut writer, &Response::Error { message }).await?;
-            return Ok(());
-        }
+    let Some((mut output_rx, backlog)) = handle.attach(cols, rows).await else {
+        let message = format!("session '{}' has already ended", handle.shared.name);
+        respond(&mut writer, &Response::Error { message }).await?;
+        return Ok(());
     };
-    session.client_attached();
+    handle.client_attached();
     let result = async {
         respond(
             &mut writer,
             &Response::Attached {
-                name: session.name.clone(),
+                name: handle.shared.name.clone(),
                 created,
             },
         )
         .await?;
-        // Replay scrollback so the client repaints the session's screen.
-        if !backlog.is_empty() {
-            writer.write_all(&backlog).await?;
-        }
+        // The backlog is a full repaint of the session's current screen.
+        writer.write_all(&backlog).await?;
 
         // Frames are read in a dedicated task because partial frame reads
         // are not cancellation-safe inside select!.
@@ -395,10 +421,19 @@ async fn attach_session(
                 },
                 received = frame_rx.recv() => match received {
                     None | Some((frame::DETACH, _)) => break,
-                    Some((frame::STDIN, payload)) => session.write_input(payload),
+                    Some((frame::STDIN, payload)) => handle.input(payload),
                     Some((frame::RESIZE, payload)) => {
                         if let Some((cols, rows)) = frame::decode_resize(&payload) {
-                            session.resize(cols, rows);
+                            handle.resize(cols, rows);
+                        }
+                    }
+                    Some((frame::COMMAND, payload)) => {
+                        match serde_json::from_slice::<SessionCommand>(&payload) {
+                            Ok(command) => handle.command(command),
+                            Err(err) => {
+                                warn!(%err, "bad command frame; dropping client");
+                                break;
+                            }
                         }
                     }
                     Some((kind, _)) => {
@@ -411,7 +446,7 @@ async fn attach_session(
         Ok(())
     }
     .await;
-    session.client_detached();
+    handle.client_detached();
     result
 }
 
