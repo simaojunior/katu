@@ -32,12 +32,26 @@ Every action is the prefix (`ctrl+space` by default) followed by one key:
 | `prefix` `v` | Split pane, vertical divider (side by side) |
 | `prefix` `h` | Split pane, horizontal divider (stacked) |
 | `prefix` `o` | Focus next pane                         |
+| `prefix` `z` | Zoom: toggle the pane to full window (`*Z` in the status line) |
+| `prefix` `=` / `-` | Grow / shrink the pane inside its split |
+| `prefix` `[` | Scrollback view (see below)             |
 | `prefix` `c` | New window                              |
 | `prefix` `n` | Next window                             |
 | `prefix` `p` | Previous window                         |
 | `prefix` `1`–`9` | Jump to window by tab number        |
 
 A pane closes when its shell exits; the sibling pane takes over the space. The status line shows the session name and window tabs — by default it appears only when you have more than one window (`status_bar = "auto"`).
+
+### Scrollback
+
+`prefix` `[` opens the pane's history (1000 lines). While the `[scroll n]` badge is showing:
+
+| Keys | Action |
+| --- | --- |
+| `↑` / `k`, `↓` / `j` | Line up / down |
+| `PgUp` / `PgDn` | Page up / down |
+| `g` | Jump to the oldest line |
+| `q`, `Esc`, `G`, or scrolling to the bottom | Back to live view |
 
 ## AI context
 
@@ -76,6 +90,10 @@ window_new = "prefix + c"
 window_next = "prefix + n"
 window_prev = "prefix + p"
 pane_focus_next = "prefix + o"
+pane_zoom = "prefix + z"
+pane_grow = "prefix + ="
+pane_shrink = "prefix + -"
+scrollback = "prefix + ["
 ```
 
 ## Architecture
@@ -105,7 +123,7 @@ The workspace has two crates:
 
 ## Roadmap
 
-- v0.3 — scrollback/copy mode, pane zoom and resize, OSC color-query passthrough, status line themes
+- v0.4 — copy mode (select and yank from scrollback), mouse support, status line themes
 - Later — remote session sharing, cloud sync (PRD §6)
 
 ## License
