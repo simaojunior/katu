@@ -66,6 +66,10 @@ pub struct Bindings {
     pub window_next: String,
     pub window_prev: String,
     pub pane_focus_next: String,
+    pub pane_zoom: String,
+    pub pane_grow: String,
+    pub pane_shrink: String,
+    pub scrollback: String,
 }
 
 impl Default for Bindings {
@@ -79,6 +83,10 @@ impl Default for Bindings {
             window_next: "prefix + n".into(),
             window_prev: "prefix + p".into(),
             pane_focus_next: "prefix + o".into(),
+            pane_zoom: "prefix + z".into(),
+            pane_grow: "prefix + =".into(),
+            pane_shrink: "prefix + -".into(),
+            scrollback: "prefix + [".into(),
         }
     }
 }

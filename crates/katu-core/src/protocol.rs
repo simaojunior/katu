@@ -67,6 +67,15 @@ pub enum SessionCommand {
         index: u32,
     },
     FocusNextPane,
+    /// Toggle the active pane between its split size and the full window.
+    ZoomToggle,
+    /// Grow the active pane inside its parent split.
+    ResizeGrow,
+    /// Shrink the active pane inside its parent split.
+    ResizeShrink,
+    /// Enter scrollback view on the active pane; navigation keys are then
+    /// handled by the server until exit (`q`/`Esc`).
+    ScrollbackEnter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
