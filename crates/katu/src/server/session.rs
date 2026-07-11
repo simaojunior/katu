@@ -23,6 +23,7 @@ use tracing::{debug, info, warn};
 
 use super::layout::{self, Node, PaneId, Rect, Removed, SplitDir};
 use super::render;
+use super::status::{self, StatusTheme};
 
 /// Buffered rendered chunks per attached client before it starts skipping.
 const OUTPUT_CHANNEL_CAPACITY: usize = 256;
@@ -171,6 +172,7 @@ pub fn spawn(
     rows: u16,
     ai_context_dir: &Path,
     status_bar: StatusBar,
+    theme: StatusTheme,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
 ) -> Result<SessionHandle> {
     let ai_context_path = ai_context_dir.join(format!("{name}.json"));
@@ -192,6 +194,7 @@ pub fn spawn(
     let mut actor = SessionActor {
         shared: Arc::clone(&shared),
         status_bar,
+        theme,
         shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()),
         default_cwd: cwd.to_string(),
         size: clamp_size(cols, rows),
@@ -324,6 +327,7 @@ enum Flow {
 struct SessionActor {
     shared: Arc<SharedMeta>,
     status_bar: StatusBar,
+    theme: StatusTheme,
     shell: String,
     default_cwd: String,
     /// Rendered screen size (cols, rows); the most recent attach or
@@ -344,26 +348,52 @@ struct SessionActor {
 impl SessionActor {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<SessionMsg>) {
         info!(name = %self.shared.name, "session started");
-        'live: while let Some(first) = rx.recv().await {
-            let mut batch = vec![first];
-            while batch.len() < MSG_BATCH {
-                match rx.try_recv() {
-                    Ok(msg) => batch.push(msg),
-                    Err(_) => break,
+        // Keeps the themed status line's clock and process icons fresh.
+        let mut clock = tokio::time::interval(std::time::Duration::from_secs(1));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        'live: loop {
+            tokio::select! {
+                received = rx.recv() => {
+                    let Some(first) = received else { break 'live };
+                    let mut batch = vec![first];
+                    while batch.len() < MSG_BATCH {
+                        match rx.try_recv() {
+                            Ok(msg) => batch.push(msg),
+                            Err(_) => break,
+                        }
+                    }
+                    let mut plan = RenderPlan::default();
+                    for msg in batch {
+                        if self.handle(msg, &mut plan) == Flow::End {
+                            break 'live;
+                        }
+                    }
+                    self.emit(&plan);
                 }
+                _ = clock.tick() => self.emit_status_refresh(),
             }
-            let mut plan = RenderPlan::default();
-            for msg in batch {
-                if self.handle(msg, &mut plan) == Flow::End {
-                    break 'live;
-                }
-            }
-            self.emit(&plan);
         }
         let _ = self
             .exit_tx
             .send((self.shared.name.clone(), self.shared.id));
         info!(name = %self.shared.name, "session ended");
+    }
+
+    /// Redraws just the status row (clock seconds, process changes) for
+    /// the themed status line; a no-op when nobody would see it.
+    fn emit_status_refresh(&self) {
+        if self.theme == StatusTheme::Minimal
+            || !self.status_visible()
+            || self.output_tx.receiver_count() == 0
+        {
+            return;
+        }
+        let mut buf = Vec::with_capacity(1024);
+        buf.extend_from_slice(b"\x1b[?25l");
+        self.draw_statusline(&mut buf);
+        let regions = self.window_regions(&self.windows[self.active_window]);
+        self.place_active_cursor(&mut buf, &regions);
+        let _ = self.output_tx.send(buf);
     }
 
     fn handle(&mut self, msg: SessionMsg, plan: &mut RenderPlan) -> Flow {
@@ -831,17 +861,7 @@ impl SessionActor {
         for border in &regions.borders {
             render::draw_border(&mut buf, border);
         }
-        if self.status_visible() {
-            render::draw_status(
-                &mut buf,
-                self.size.1.saturating_sub(1),
-                self.size.0,
-                &self.shared.name,
-                self.windows.len(),
-                self.active_window,
-                window.zoomed,
-            );
-        }
+        self.draw_statusline(&mut buf);
         self.draw_scroll_badge(&mut buf, &regions);
         self.place_active_cursor(&mut buf, &regions);
         buf
@@ -861,6 +881,54 @@ impl SessionActor {
         self.draw_scroll_badge(&mut buf, &regions);
         self.place_active_cursor(&mut buf, &regions);
         buf
+    }
+
+    fn draw_statusline(&self, buf: &mut Vec<u8>) {
+        if !self.status_visible() {
+            return;
+        }
+        let row = self.size.1.saturating_sub(1);
+        let window = &self.windows[self.active_window];
+        match self.theme {
+            StatusTheme::Minimal => render::draw_status(
+                buf,
+                row,
+                self.size.0,
+                &self.shared.name,
+                self.windows.len(),
+                self.active_window,
+                window.zoomed,
+            ),
+            StatusTheme::Shugyo => status::draw(
+                buf,
+                row,
+                self.size.0,
+                &self.shared.name,
+                &self.window_tabs(),
+            ),
+        }
+    }
+
+    /// Tab info for the themed status line: the foreground process and
+    /// working directory of each window's active pane, read from /proc.
+    fn window_tabs(&self) -> Vec<status::WindowTab> {
+        self.windows
+            .iter()
+            .enumerate()
+            .map(|(i, window)| {
+                let pane = self.panes.get(&window.active);
+                let pid = pane
+                    .and_then(|p| p.master.process_group_leader())
+                    .map(|pid| pid as u32)
+                    .or_else(|| pane.and_then(|p| p.pid));
+                status::WindowTab {
+                    process: pid.map(process_comm).unwrap_or_default(),
+                    cwd: pid.map(cwd_basename).unwrap_or_else(|| "?".to_string()),
+                    active: i == self.active_window,
+                    zoomed: window.zoomed,
+                }
+            })
+            .collect()
     }
 
     fn draw_scroll_badge(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
@@ -1049,6 +1117,26 @@ fn classify_query(params: &[u8], final_byte: u8) -> Option<TermQuery> {
         (b">" | b">0", b'q') => Some(TermQuery::TerminalVersion),
         _ => None,
     }
+}
+
+/// Process name from /proc (what wezterm calls foreground_process_name).
+fn process_comm(pid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|comm| comm.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Basename of a process's working directory, `~` for home itself.
+fn cwd_basename(pid: u32) -> String {
+    let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd")) else {
+        return "?".to_string();
+    };
+    if std::env::var_os("HOME").is_some_and(|home| Path::new(&home) == path) {
+        return "~".to_string();
+    }
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/".to_string())
 }
 
 /// Creates the AI context file with owner-only permissions (PRD §5.3) so

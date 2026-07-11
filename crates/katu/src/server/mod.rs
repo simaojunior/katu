@@ -6,6 +6,7 @@
 mod layout;
 mod render;
 mod session;
+mod status;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -297,6 +298,7 @@ fn create_session(
         rows,
         &state.config.ai_context_dir(),
         state.config.ui.status_bar,
+        status::StatusTheme::from_name(&state.config.ui.theme),
         state.exit_tx.clone(),
     )?;
     state

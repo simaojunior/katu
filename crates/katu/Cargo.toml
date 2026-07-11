@@ -13,6 +13,7 @@ katu-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
+libc.workspace = true
 portable-pty.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true

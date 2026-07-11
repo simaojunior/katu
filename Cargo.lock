@@ -281,6 +281,7 @@ dependencies = [
  "clap",
  "crossterm",
  "katu-core",
+ "libc",
  "portable-pty",
  "serde_json",
  "signal-hook",

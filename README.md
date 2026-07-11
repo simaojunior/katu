@@ -40,7 +40,13 @@ Every action is the prefix (`ctrl+space` by default) followed by one key:
 | `prefix` `p` | Previous window                         |
 | `prefix` `1`–`9` | Jump to window by tab number        |
 
-A pane closes when its shell exits; the sibling pane takes over the space. The status line shows the session name and window tabs — by default it appears only when you have more than one window (`status_bar = "auto"`).
+A pane closes when its shell exits; the sibling pane takes over the space.
+
+## Status line
+
+The default `shugyo` theme is a wezterm-style bar (IBM Carbon dark): window tabs on the left with a per-process Nerd Font icon and the pane's directory, and date, clock, battery, and session name on the right, refreshed every second. It expects a Nerd Font and a truecolor terminal; set `theme = "minimal"` for a plain reverse-video bar that works anywhere.
+
+By default the bar appears only when you have more than one window (`status_bar = "auto"`).
 
 ### Scrollback
 
@@ -75,7 +81,7 @@ Optional TOML file at `~/.config/katu/katu.toml`:
 
 ```toml
 [ui]
-theme = "minimal"
+theme = "shugyo"         # shugyo (icons + truecolor) | minimal
 status_bar = "auto"      # auto | visible | hidden
 
 [ai]
@@ -123,7 +129,7 @@ The workspace has two crates:
 
 ## Roadmap
 
-- v0.4 — copy mode (select and yank from scrollback), mouse support, status line themes
+- v0.4 — copy mode (select and yank from scrollback), mouse support
 - Later — remote session sharing, cloud sync (PRD §6)
 
 ## License

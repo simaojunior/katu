@@ -22,7 +22,9 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            theme: "minimal".into(),
+            // The themed status line (truecolor + Nerd Font icons);
+            // set "minimal" for a plain reverse-video bar.
+            theme: "shugyo".into(),
             status_bar: StatusBar::default(),
         }
     }
@@ -153,7 +155,7 @@ mod tests {
     #[test]
     fn defaults() {
         let config = Config::default();
-        assert_eq!(config.ui.theme, "minimal");
+        assert_eq!(config.ui.theme, "shugyo");
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert_eq!(config.bindings.prefix, "ctrl+space");
@@ -178,6 +180,7 @@ mod tests {
         "#;
         let config: Config = toml::from_str(raw).unwrap();
         let mut expected = Config::default();
+        expected.ui.theme = "minimal".into();
         expected.ui.status_bar = StatusBar::Hidden;
         assert_eq!(config, expected);
     }
