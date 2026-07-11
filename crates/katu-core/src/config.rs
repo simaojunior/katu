@@ -16,16 +16,27 @@ pub struct Config {
 #[serde(default)]
 pub struct UiConfig {
     pub theme: String,
-    pub status_bar: String,
+    pub status_bar: StatusBar,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "minimal".into(),
-            status_bar: "hidden".into(),
+            status_bar: StatusBar::default(),
         }
     }
+}
+
+/// Status line visibility. `auto` keeps the clean single-window view but
+/// shows window tabs as soon as there is more than one window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusBar {
+    #[default]
+    Auto,
+    Visible,
+    Hidden,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -42,20 +53,32 @@ impl Default for AiConfig {
     }
 }
 
+/// Key bindings. Every action key is pressed after the prefix, so values
+/// use the `prefix + <key>` form from the PRD.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Bindings {
     pub prefix: String,
+    pub detach: String,
     pub split_vertical: String,
     pub split_horizontal: String,
+    pub window_new: String,
+    pub window_next: String,
+    pub window_prev: String,
+    pub pane_focus_next: String,
 }
 
 impl Default for Bindings {
     fn default() -> Self {
         Self {
             prefix: "ctrl+space".into(),
+            detach: "prefix + d".into(),
             split_vertical: "prefix + v".into(),
             split_horizontal: "prefix + h".into(),
+            window_new: "prefix + c".into(),
+            window_next: "prefix + n".into(),
+            window_prev: "prefix + p".into(),
+            pane_focus_next: "prefix + o".into(),
         }
     }
 }
@@ -120,12 +143,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_prd() {
+    fn defaults() {
         let config = Config::default();
         assert_eq!(config.ui.theme, "minimal");
-        assert_eq!(config.ui.status_bar, "hidden");
+        assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert_eq!(config.bindings.prefix, "ctrl+space");
+        assert_eq!(config.bindings.split_vertical, "prefix + v");
+        assert_eq!(config.bindings.window_new, "prefix + c");
     }
 
     #[test]
@@ -144,14 +169,16 @@ mod tests {
             split_horizontal = "prefix + h"
         "#;
         let config: Config = toml::from_str(raw).unwrap();
-        assert_eq!(config, Config::default());
+        let mut expected = Config::default();
+        expected.ui.status_bar = StatusBar::Hidden;
+        assert_eq!(config, expected);
     }
 
     #[test]
     fn partial_config_keeps_defaults() {
         let config: Config = toml::from_str("[ui]\ntheme = \"dark\"\n").unwrap();
         assert_eq!(config.ui.theme, "dark");
-        assert_eq!(config.ui.status_bar, "hidden");
+        assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.bindings, Bindings::default());
     }
 

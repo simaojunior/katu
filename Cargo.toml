@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/simaojunior/katu"
-rust-version = "1.80"
+rust-version = "1.82"
 
 [workspace.dependencies]
 katu-core = { path = "crates/katu-core" }
@@ -33,6 +33,7 @@ tokio = { version = "1", features = [
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+vt100 = "0.15"
 
 [profile.release]
 lto = "thin"

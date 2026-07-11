@@ -20,6 +20,20 @@ pub fn parse_prefix(binding: &str) -> Option<u8> {
     }
 }
 
+/// Resolves an action binding like `prefix + v` to the byte pressed after
+/// the prefix key. Only single printable keys are supported.
+pub fn binding_key(binding: &str) -> Option<u8> {
+    let binding = binding.trim().to_ascii_lowercase();
+    let rest = binding.strip_prefix("prefix")?.trim_start();
+    let rest = rest.strip_prefix('+')?.trim();
+    let mut chars = rest.chars();
+    let key = chars.next()?;
+    if chars.next().is_some() || !key.is_ascii_graphic() {
+        return None;
+    }
+    Some(key as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,5 +56,20 @@ mod tests {
         assert_eq!(parse_prefix("alt+x"), None);
         assert_eq!(parse_prefix("ctrl+"), None);
         assert_eq!(parse_prefix("ctrl+f1"), None);
+    }
+
+    #[test]
+    fn parses_binding_keys() {
+        assert_eq!(binding_key("prefix + v"), Some(b'v'));
+        assert_eq!(binding_key("prefix+h"), Some(b'h'));
+        assert_eq!(binding_key("Prefix + D"), Some(b'd'));
+    }
+
+    #[test]
+    fn rejects_bad_binding_keys() {
+        assert_eq!(binding_key("v"), None);
+        assert_eq!(binding_key("prefix + "), None);
+        assert_eq!(binding_key("prefix + f1"), None);
+        assert_eq!(binding_key("prefix + space"), None);
     }
 }

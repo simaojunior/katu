@@ -19,3 +19,4 @@ signal-hook.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+vt100.workspace = true

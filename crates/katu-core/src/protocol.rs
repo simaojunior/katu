@@ -4,9 +4,9 @@
 //! one JSON-encoded [`Response`] line. When the response is
 //! [`Response::Attached`], the connection switches to streaming mode:
 //!
-//! * server → client: raw PTY output bytes, closed when the session ends
+//! * server → client: rendered terminal output, closed when the session ends
 //! * client → server: length-prefixed [`frame`]s carrying stdin, resizes,
-//!   and detach notifications
+//!   commands, and detach notifications
 
 use serde::{Deserialize, Serialize};
 
@@ -38,11 +38,35 @@ pub enum Request {
     },
     /// Kill every session and shut the server down.
     StopAll,
-    /// Return the scrollback of a session's pane.
+    /// Return the visible contents of one pane in a session's active window.
     Capture {
         name: String,
         pane: u32,
     },
+    /// Run a workspace command (split, new window, …) in a session.
+    Command {
+        name: String,
+        command: SessionCommand,
+    },
+}
+
+/// Workspace commands, sent either as a [`Request::Command`] from the CLI
+/// or as a [`frame::COMMAND`] frame from an attached client's keybindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum SessionCommand {
+    /// Split the active pane with a vertical divider (panes side by side).
+    SplitVertical,
+    /// Split the active pane with a horizontal divider (panes stacked).
+    SplitHorizontal,
+    NewWindow,
+    NextWindow,
+    PrevWindow,
+    /// Select a window by its 1-based tab number.
+    SelectWindow {
+        index: u32,
+    },
+    FocusNextPane,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +96,8 @@ pub mod frame {
     pub const STDIN: u8 = 0;
     pub const RESIZE: u8 = 1;
     pub const DETACH: u8 = 2;
+    /// Payload is a JSON-encoded [`super::SessionCommand`].
+    pub const COMMAND: u8 = 3;
 
     /// Upper bound for a single frame payload; anything larger is a
     /// protocol violation and the connection is dropped.
@@ -124,6 +150,18 @@ mod tests {
         };
         let json = serde_json::to_string(&resp).unwrap();
         assert_eq!(serde_json::from_str::<Response>(&json).unwrap(), resp);
+    }
+
+    #[test]
+    fn command_roundtrip() {
+        for cmd in [
+            SessionCommand::SplitVertical,
+            SessionCommand::NewWindow,
+            SessionCommand::SelectWindow { index: 3 },
+        ] {
+            let json = serde_json::to_string(&cmd).unwrap();
+            assert_eq!(serde_json::from_str::<SessionCommand>(&json).unwrap(), cmd);
+        }
     }
 
     #[test]
