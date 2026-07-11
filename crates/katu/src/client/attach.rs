@@ -46,6 +46,10 @@ impl KeyMap {
             b'o',
             SessionCommand::FocusNextPane,
         );
+        bind(&bindings.pane_zoom, b'z', SessionCommand::ZoomToggle);
+        bind(&bindings.pane_grow, b'=', SessionCommand::ResizeGrow);
+        bind(&bindings.pane_shrink, b'-', SessionCommand::ResizeShrink);
+        bind(&bindings.scrollback, b'[', SessionCommand::ScrollbackEnter);
         Self {
             prefix: keys::parse_prefix(&bindings.prefix).unwrap_or(DEFAULT_PREFIX),
             detach: keys::binding_key(&bindings.detach).unwrap_or(b'd'),
@@ -224,7 +228,14 @@ mod tests {
             keymap.command_for(b'3'),
             Some(SessionCommand::SelectWindow { index: 3 })
         );
-        assert_eq!(keymap.command_for(b'z'), None);
+        assert_eq!(keymap.command_for(b'z'), Some(SessionCommand::ZoomToggle));
+        assert_eq!(keymap.command_for(b'='), Some(SessionCommand::ResizeGrow));
+        assert_eq!(keymap.command_for(b'-'), Some(SessionCommand::ResizeShrink));
+        assert_eq!(
+            keymap.command_for(b'['),
+            Some(SessionCommand::ScrollbackEnter)
+        );
+        assert_eq!(keymap.command_for(b'x'), None);
         assert_eq!(keymap.command_for(b'0'), None);
     }
 }

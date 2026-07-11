@@ -24,10 +24,19 @@ pub enum Node {
     Leaf(PaneId),
     Split {
         dir: SplitDir,
+        /// Percentage of the available space given to `first` (15–85).
+        ratio: u16,
         first: Box<Node>,
         second: Box<Node>,
     },
 }
+
+/// New splits share the space evenly.
+pub const DEFAULT_RATIO: u16 = 50;
+const MIN_RATIO: u16 = 15;
+const MAX_RATIO: u16 = 85;
+/// Ratio change per resize step.
+pub const RESIZE_STEP: i16 = 5;
 
 /// One border line drawn between sibling panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,11 +77,13 @@ fn walk(node: &Node, rect: Rect, out: &mut Regions) {
         Node::Leaf(id) => out.panes.push((*id, rect)),
         Node::Split {
             dir: dir @ SplitDir::Vertical,
+            ratio,
             first,
             second,
         } => {
-            let first_cols = rect.cols.saturating_sub(1) / 2;
-            let second_cols = rect.cols.saturating_sub(1) - first_cols;
+            let avail = rect.cols.saturating_sub(1);
+            let first_cols = share(avail, *ratio);
+            let second_cols = avail - first_cols;
             out.borders.push(Border {
                 dir: *dir,
                 x: rect.x + first_cols,
@@ -99,11 +110,13 @@ fn walk(node: &Node, rect: Rect, out: &mut Regions) {
         }
         Node::Split {
             dir: dir @ SplitDir::Horizontal,
+            ratio,
             first,
             second,
         } => {
-            let first_rows = rect.rows.saturating_sub(1) / 2;
-            let second_rows = rect.rows.saturating_sub(1) - first_rows;
+            let avail = rect.rows.saturating_sub(1);
+            let first_rows = share(avail, *ratio);
+            let second_rows = avail - first_rows;
             out.borders.push(Border {
                 dir: *dir,
                 x: rect.x,
@@ -131,12 +144,44 @@ fn walk(node: &Node, rect: Rect, out: &mut Regions) {
     }
 }
 
+/// Splits the available size by ratio, keeping both halves non-empty.
+fn share(avail: u16, ratio: u16) -> u16 {
+    if avail < 2 {
+        return avail;
+    }
+    (u32::from(avail) * u32::from(ratio) / 100).clamp(1, u32::from(avail) - 1) as u16
+}
+
+/// Adjusts the split directly containing the target leaf: positive `grow`
+/// gives the target's side more space. Returns false when the pane has no
+/// parent split.
+pub fn resize_split(node: &mut Node, target: PaneId, grow: i16) -> bool {
+    let Node::Split {
+        ratio,
+        first,
+        second,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    let first_is_target = matches!(&**first, Node::Leaf(id) if *id == target);
+    let second_is_target = matches!(&**second, Node::Leaf(id) if *id == target);
+    if first_is_target || second_is_target {
+        let delta = if first_is_target { grow } else { -grow };
+        *ratio = (*ratio as i16 + delta).clamp(MIN_RATIO as i16, MAX_RATIO as i16) as u16;
+        return true;
+    }
+    resize_split(first, target, grow) || resize_split(second, target, grow)
+}
+
 /// Replaces the target leaf with a split holding the target and a new pane.
 pub fn split_leaf(node: &mut Node, target: PaneId, dir: SplitDir, new_pane: PaneId) -> bool {
     match node {
         Node::Leaf(id) if *id == target => {
             *node = Node::Split {
                 dir,
+                ratio: DEFAULT_RATIO,
                 first: Box::new(Node::Leaf(target)),
                 second: Box::new(Node::Leaf(new_pane)),
             };
@@ -263,6 +308,33 @@ mod tests {
         let mut root = Node::Leaf(1);
         split_leaf(&mut root, 1, SplitDir::Vertical, 2);
         assert_eq!(remove_leaf(&mut root, 9), Removed::NotFound);
+    }
+
+    #[test]
+    fn resize_moves_the_shared_border() {
+        let mut root = Node::Leaf(1);
+        split_leaf(&mut root, 1, SplitDir::Vertical, 2);
+        let before = regions(&root, AREA).panes[0].1.cols;
+        assert!(resize_split(&mut root, 1, RESIZE_STEP));
+        let grown = regions(&root, AREA).panes[0].1.cols;
+        assert!(grown > before, "{grown} > {before}");
+        // Growing pane 2 shrinks pane 1 again.
+        assert!(resize_split(&mut root, 2, RESIZE_STEP));
+        assert_eq!(regions(&root, AREA).panes[0].1.cols, before);
+    }
+
+    #[test]
+    fn resize_ratio_is_clamped() {
+        let mut root = Node::Leaf(1);
+        split_leaf(&mut root, 1, SplitDir::Vertical, 2);
+        for _ in 0..50 {
+            resize_split(&mut root, 1, RESIZE_STEP);
+        }
+        let Node::Split { ratio, .. } = &root else {
+            panic!("expected split");
+        };
+        assert_eq!(*ratio, 85);
+        assert!(!resize_split(&mut root, 9, RESIZE_STEP), "unknown pane");
     }
 
     #[test]

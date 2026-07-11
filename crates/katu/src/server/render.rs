@@ -50,7 +50,7 @@ pub fn draw_border(buf: &mut Vec<u8>, border: &Border) {
 }
 
 /// Draws the status line: session name on the left, window tabs after it,
-/// the active window marked with `*`.
+/// the active window marked with `*` (`*Z` while its pane is zoomed).
 pub fn draw_status(
     buf: &mut Vec<u8>,
     row: u16,
@@ -58,10 +58,15 @@ pub fn draw_status(
     session: &str,
     windows: usize,
     active: usize,
+    zoomed: bool,
 ) {
     let mut text = format!(" {session} ");
     for i in 0..windows {
-        let marker = if i == active { "*" } else { "" };
+        let marker = match (i == active, zoomed) {
+            (true, true) => "*Z",
+            (true, false) => "*",
+            (false, _) => "",
+        };
         text.push_str(&format!(" {}{}", i + 1, marker));
     }
     let mut visible: String = text.chars().take(cols as usize).collect();
@@ -73,6 +78,20 @@ pub fn draw_status(
     move_to(buf, row, 0);
     buf.extend_from_slice(b"\x1b[0m\x1b[7m");
     buf.extend_from_slice(visible.as_bytes());
+    buf.extend_from_slice(b"\x1b[0m");
+}
+
+/// Draws the scrollback indicator in the pane's top-right corner, e.g.
+/// `[scroll 42]`.
+pub fn draw_scroll_badge(buf: &mut Vec<u8>, rect: Rect, offset: usize) {
+    let text = format!("[scroll {offset}]");
+    let len = text.chars().count() as u16;
+    if len > rect.cols {
+        return;
+    }
+    move_to(buf, rect.y, rect.x + rect.cols - len);
+    buf.extend_from_slice(b"\x1b[0m\x1b[7m");
+    buf.extend_from_slice(text.as_bytes());
     buf.extend_from_slice(b"\x1b[0m");
 }
 
@@ -130,11 +149,34 @@ mod tests {
     #[test]
     fn status_line_marks_active_window() {
         let mut buf = Vec::new();
-        draw_status(&mut buf, 23, 40, "main", 3, 1);
+        draw_status(&mut buf, 23, 40, "main", 3, 1, false);
         let out = render(&buf);
         assert!(out.contains(" main "), "{out:?}");
         assert!(out.contains("2*"), "{out:?}");
         assert!(!out.contains("1*"), "{out:?}");
+    }
+
+    #[test]
+    fn status_line_marks_zoom() {
+        let mut buf = Vec::new();
+        draw_status(&mut buf, 23, 40, "main", 2, 0, true);
+        assert!(render(&buf).contains("1*Z"), "{:?}", render(&buf));
+    }
+
+    #[test]
+    fn scroll_badge_sits_at_top_right() {
+        let mut buf = Vec::new();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            cols: 40,
+            rows: 10,
+        };
+        draw_scroll_badge(&mut buf, rect, 7);
+        let out = render(&buf);
+        // "[scroll 7]" is 10 chars → starts at column 31 (1-based).
+        assert!(out.contains("\x1b[1;31H"), "{out:?}");
+        assert!(out.contains("[scroll 7]"), "{out:?}");
     }
 
     #[test]

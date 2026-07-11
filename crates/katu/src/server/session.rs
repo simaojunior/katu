@@ -34,6 +34,9 @@ const MSG_BATCH: usize = 64;
 /// emulation degenerate (every character wraps).
 const MIN_SIZE: (u16, u16) = (10, 3);
 
+/// Scrollback lines retained per pane for `prefix + [` history view.
+const SCROLLBACK_LINES: usize = 1000;
+
 fn clamp_size(cols: u16, rows: u16) -> (u16, u16) {
     (cols.max(MIN_SIZE.0), rows.max(MIN_SIZE.1))
 }
@@ -196,6 +199,7 @@ pub fn spawn(
         active_window: 0,
         panes: HashMap::new(),
         next_pane_id: 1,
+        scroll: None,
         output_tx,
         msg_tx: msg_tx.clone(),
         exit_tx,
@@ -205,6 +209,7 @@ pub fn spawn(
     actor.windows.push(Window {
         root: Node::Leaf(first),
         active: first,
+        zoomed: false,
     });
     tokio::spawn(actor.run(msg_rx));
 
@@ -214,6 +219,8 @@ pub fn spawn(
 struct Window {
     root: Node,
     active: PaneId,
+    /// When set, the active pane temporarily takes the whole window.
+    zoomed: bool,
 }
 
 struct Pane {
@@ -232,24 +239,34 @@ impl Pane {
     /// (e.g. wrap-after-shrink), and a parser panic must never take the
     /// whole session daemon down, so a crashed grid is rebuilt blank and
     /// repaired by the application's next repaint.
-    fn process(&mut self, bytes: &[u8]) {
+    ///
+    /// Returns raw OSC queries (color introspection) that katu cannot
+    /// answer itself; the actor forwards them to the attached terminal.
+    fn process(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
         let parser = &mut self.parser;
         let crashed =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(bytes)))
                 .is_err();
         if crashed {
             warn!("terminal parser crashed; resetting pane grid");
-            self.parser = vt100::Parser::new(self.rows, self.cols, 0);
+            self.parser = vt100::Parser::new(self.rows, self.cols, SCROLLBACK_LINES);
         }
         // The pane's terminal is katu's grid, so queries that applications
         // block on (fish probes DA at startup) must be answered here — the
         // real terminal never sees them.
+        let mut passthrough = Vec::new();
         for query in self.queries.scan(bytes) {
-            let _ = self.input_tx.send(self.query_reply(query));
+            match query {
+                TermQuery::OscColor(raw) => passthrough.push(raw),
+                answered => {
+                    let _ = self.input_tx.send(self.query_reply(&answered));
+                }
+            }
         }
+        passthrough
     }
 
-    fn query_reply(&self, query: TermQuery) -> Vec<u8> {
+    fn query_reply(&self, query: &TermQuery) -> Vec<u8> {
         match query {
             // "VT102": honest about the feature set the grid emulates.
             TermQuery::PrimaryDeviceAttributes => b"\x1b[?6c".to_vec(),
@@ -267,6 +284,8 @@ impl Pane {
             TermQuery::TerminalVersion => {
                 format!("\x1bP>|katu {}\x1b\\", env!("CARGO_PKG_VERSION")).into_bytes()
             }
+            // Forwarded by the actor, never answered here.
+            TermQuery::OscColor(_) => Vec::new(),
         }
     }
 
@@ -279,7 +298,7 @@ impl Pane {
                 .is_err();
         if crashed {
             warn!("terminal parser crashed on resize; resetting pane grid");
-            self.parser = vt100::Parser::new(rows, cols, 0);
+            self.parser = vt100::Parser::new(rows, cols, SCROLLBACK_LINES);
         }
         let _ = self.master.resize(PtySize {
             rows,
@@ -314,6 +333,9 @@ struct SessionActor {
     active_window: usize,
     panes: HashMap<PaneId, Pane>,
     next_pane_id: PaneId,
+    /// Pane currently in scrollback view; its navigation keys are handled
+    /// here instead of being forwarded to the shell.
+    scroll: Option<PaneId>,
     output_tx: broadcast::Sender<Vec<u8>>,
     msg_tx: mpsc::UnboundedSender<SessionMsg>,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
@@ -348,22 +370,37 @@ impl SessionActor {
         match msg {
             SessionMsg::PaneOutput(id, bytes) => {
                 if let Some(pane) = self.panes.get_mut(&id) {
-                    pane.process(&bytes);
-                    if layout::contains(&self.windows[self.active_window].root, id) {
+                    let passthrough = pane.process(&bytes);
+                    let visible = layout::contains(&self.windows[self.active_window].root, id);
+                    if visible {
                         plan.panes.insert(id);
+                        // Color queries go to the attached terminal; its
+                        // reply returns via client stdin to this pane.
+                        for query in passthrough {
+                            if self.output_tx.receiver_count() > 0 {
+                                let _ = self.output_tx.send(query);
+                            }
+                        }
                     }
                 }
             }
             SessionMsg::PaneExited(id) => {
+                if self.scroll == Some(id) {
+                    self.scroll = None;
+                }
                 if self.remove_pane(id) {
                     return Flow::End;
                 }
                 plan.full = true;
             }
             SessionMsg::Input(bytes) => {
-                let active = self.windows[self.active_window].active;
-                if let Some(pane) = self.panes.get(&active) {
-                    let _ = pane.input_tx.send(bytes);
+                if self.scroll.is_some() {
+                    self.scroll_input(&bytes, plan);
+                } else {
+                    let active = self.windows[self.active_window].active;
+                    if let Some(pane) = self.panes.get(&active) {
+                        let _ = pane.input_tx.send(bytes);
+                    }
                 }
             }
             SessionMsg::Resize { cols, rows } => {
@@ -399,6 +436,10 @@ impl SessionActor {
     }
 
     fn command(&mut self, command: SessionCommand, plan: &mut RenderPlan) {
+        // Any workspace command leaves scrollback view first.
+        if self.scroll.is_some() && command != SessionCommand::ScrollbackEnter {
+            self.exit_scrollback(plan);
+        }
         match command {
             SessionCommand::SplitVertical => self.split(SplitDir::Vertical, plan),
             SessionCommand::SplitHorizontal => self.split(SplitDir::Horizontal, plan),
@@ -410,6 +451,7 @@ impl SessionActor {
                         self.windows.push(Window {
                             root: Node::Leaf(id),
                             active: id,
+                            zoomed: false,
                         });
                         self.active_window = self.windows.len() - 1;
                         self.sync_window_count();
@@ -450,17 +492,95 @@ impl SessionActor {
                         .position(|&id| id == window.active)
                         .unwrap_or(0);
                     window.active = leaves[(pos + 1) % leaves.len()];
+                    if window.zoomed {
+                        window.zoomed = false;
+                        self.relayout();
+                    }
                     plan.full = true;
+                }
+            }
+            SessionCommand::ZoomToggle => {
+                let window = &mut self.windows[self.active_window];
+                if layout::leaves(&window.root).len() > 1 {
+                    window.zoomed = !window.zoomed;
+                    self.relayout();
+                    plan.full = true;
+                }
+            }
+            SessionCommand::ResizeGrow => self.resize_active_pane(layout::RESIZE_STEP, plan),
+            SessionCommand::ResizeShrink => self.resize_active_pane(-layout::RESIZE_STEP, plan),
+            SessionCommand::ScrollbackEnter => {
+                if self.scroll.is_none() {
+                    let active = self.windows[self.active_window].active;
+                    self.scroll = Some(active);
+                    plan.panes.insert(active);
                 }
             }
         }
     }
 
+    fn resize_active_pane(&mut self, grow: i16, plan: &mut RenderPlan) {
+        let window = &mut self.windows[self.active_window];
+        if window.zoomed {
+            return;
+        }
+        if layout::resize_split(&mut window.root, window.active, grow) {
+            self.relayout();
+            plan.full = true;
+        }
+    }
+
+    fn exit_scrollback(&mut self, plan: &mut RenderPlan) {
+        if let Some(id) = self.scroll.take() {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.parser.set_scrollback(0);
+            }
+            plan.panes.insert(id);
+        }
+    }
+
+    /// Navigation while in scrollback view. Arrow keys/`k`/`j` move by
+    /// line, PgUp/PgDn by page, `g` jumps to the top, and `q`, `Esc`, `G`,
+    /// or scrolling back to the bottom leaves the view.
+    fn scroll_input(&mut self, bytes: &[u8], plan: &mut RenderPlan) {
+        let Some(id) = self.scroll else { return };
+        let page = i64::from(self.size.1.saturating_sub(2).max(1));
+        let delta: i64 = match bytes {
+            b"k" | b"\x1b[A" => 1,
+            b"j" | b"\x1b[B" => -1,
+            b"\x1b[5~" => page,
+            b"\x1b[6~" => -page,
+            b"g" => i64::MAX,
+            b"G" | b"q" | b"\x1b" => {
+                self.exit_scrollback(plan);
+                return;
+            }
+            _ => return, // other keys are ignored while scrolled
+        };
+        let Some(pane) = self.panes.get_mut(&id) else {
+            self.scroll = None;
+            return;
+        };
+        let current = pane.parser.screen().scrollback() as i64;
+        let target = current.saturating_add(delta).max(0) as usize;
+        pane.parser.set_scrollback(target); // clamped to available history
+        if pane.parser.screen().scrollback() == 0 && delta < 0 {
+            self.exit_scrollback(plan);
+            return;
+        }
+        plan.panes.insert(id);
+    }
+
     fn split(&mut self, dir: SplitDir, plan: &mut RenderPlan) {
-        let area = self.pane_area();
+        // Splitting always acts on the real layout, so leave zoom first.
+        if self.windows[self.active_window].zoomed {
+            self.windows[self.active_window].zoomed = false;
+            self.relayout();
+            plan.full = true;
+        }
         let (target, rect) = {
             let window = &self.windows[self.active_window];
-            let regions = layout::regions(&window.root, area);
+            let regions = self.window_regions(window);
             match regions.panes.iter().find(|(id, _)| *id == window.active) {
                 Some(&(id, rect)) => (id, rect),
                 None => return,
@@ -508,6 +628,7 @@ impl SessionActor {
             }
             Removed::Collapsed => {
                 let window = &mut self.windows[idx];
+                window.zoomed = false;
                 if window.active == id {
                     window.active = layout::leaves(&window.root)[0];
                 }
@@ -516,6 +637,19 @@ impl SessionActor {
         }
         self.relayout();
         false
+    }
+
+    /// Pane rectangles for a window, honoring zoom.
+    fn window_regions(&self, window: &Window) -> layout::Regions {
+        let area = self.pane_area();
+        if window.zoomed {
+            layout::Regions {
+                panes: vec![(window.active, area)],
+                borders: Vec::new(),
+            }
+        } else {
+            layout::regions(&window.root, area)
+        }
     }
 
     fn spawn_pane(&mut self, rect: Rect, cwd: &str) -> Result<PaneId> {
@@ -600,7 +734,7 @@ impl SessionActor {
             });
         }
 
-        let parser = vt100::Parser::new(rect.rows, rect.cols, 0);
+        let parser = vt100::Parser::new(rect.rows, rect.cols, SCROLLBACK_LINES);
         self.panes.insert(
             id,
             Pane {
@@ -653,12 +787,13 @@ impl SessionActor {
 
     /// Resizes every pane's PTY and grid to its current rectangle.
     fn relayout(&mut self) {
-        let area = self.pane_area();
+        let mut sized = Vec::new();
         for window in &self.windows {
-            for (id, rect) in layout::regions(&window.root, area).panes {
-                if let Some(pane) = self.panes.get_mut(&id) {
-                    pane.resize(rect.rows, rect.cols);
-                }
+            sized.extend(self.window_regions(window).panes);
+        }
+        for (id, rect) in sized {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.resize(rect.rows, rect.cols);
             }
         }
     }
@@ -686,8 +821,8 @@ impl SessionActor {
     fn full_render(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(8192);
         render::begin_full(&mut buf);
-        let area = self.pane_area();
-        let regions = layout::regions(&self.windows[self.active_window].root, area);
+        let window = &self.windows[self.active_window];
+        let regions = self.window_regions(window);
         for (id, rect) in &regions.panes {
             if let Some(pane) = self.panes.get(id) {
                 render::draw_pane(&mut buf, pane.parser.screen(), *rect);
@@ -704,8 +839,10 @@ impl SessionActor {
                 &self.shared.name,
                 self.windows.len(),
                 self.active_window,
+                window.zoomed,
             );
         }
+        self.draw_scroll_badge(&mut buf, &regions);
         self.place_active_cursor(&mut buf, &regions);
         buf
     }
@@ -713,8 +850,7 @@ impl SessionActor {
     fn render_dirty(&self, dirty: &HashSet<PaneId>) -> Vec<u8> {
         let mut buf = Vec::with_capacity(4096);
         buf.extend_from_slice(b"\x1b[?25l");
-        let area = self.pane_area();
-        let regions = layout::regions(&self.windows[self.active_window].root, area);
+        let regions = self.window_regions(&self.windows[self.active_window]);
         for (id, rect) in &regions.panes {
             if dirty.contains(id) {
                 if let Some(pane) = self.panes.get(id) {
@@ -722,8 +858,18 @@ impl SessionActor {
                 }
             }
         }
+        self.draw_scroll_badge(&mut buf, &regions);
         self.place_active_cursor(&mut buf, &regions);
         buf
+    }
+
+    fn draw_scroll_badge(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
+        let Some(id) = self.scroll else { return };
+        if let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == id) {
+            if let Some(pane) = self.panes.get(&id) {
+                render::draw_scroll_badge(buf, *rect, pane.parser.screen().scrollback());
+            }
+        }
     }
 
     fn place_active_cursor(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
@@ -732,6 +878,10 @@ impl SessionActor {
             if let Some(pane) = self.panes.get(&window.active) {
                 render::place_cursor(buf, pane.parser.screen(), *rect);
             }
+        }
+        // The pane's cursor is meaningless while browsing history.
+        if self.scroll.is_some() {
+            buf.extend_from_slice(b"\x1b[?25l");
         }
     }
 
@@ -758,7 +908,7 @@ impl SessionActor {
 }
 
 /// Terminal queries that applications send and block on until answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum TermQuery {
     /// `CSI c` — fish waits up to 10s on this at startup.
     PrimaryDeviceAttributes,
@@ -772,17 +922,23 @@ enum TermQuery {
     CursorPositionDec,
     /// `CSI > q` (XTVERSION)
     TerminalVersion,
+    /// `OSC 10/11 ;?` foreground/background color query, carried verbatim.
+    /// Katu can't answer honestly (it doesn't know the palette), so it is
+    /// forwarded to the attached terminal, whose reply flows back through
+    /// client stdin into the asking pane.
+    OscColor(Vec<u8>),
 }
 
 /// Recognizes terminal queries in a PTY output stream, correctly across
-/// chunk boundaries. Only CSI-style queries are handled; OSC/DCS queries
-/// (color introspection, terminfo) go unanswered, which applications treat
-/// as "unsupported" once the DA answer arrives.
+/// chunk boundaries. CSI queries are answered by katu; OSC 10/11 color
+/// queries are forwarded. Everything else goes unanswered, which
+/// applications treat as "unsupported" once the DA answer arrives.
 #[derive(Default)]
 struct QueryScanner {
     state: ScanState,
     params: Vec<u8>,
     has_intermediate: bool,
+    osc_overflow: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -791,7 +947,11 @@ enum ScanState {
     Ground,
     Escape,
     Csi,
+    Osc,
+    OscEscape,
 }
+
+const MAX_OSC_PARAMS: usize = 32;
 
 impl QueryScanner {
     fn scan(&mut self, bytes: &[u8]) -> Vec<TermQuery> {
@@ -808,6 +968,11 @@ impl QueryScanner {
                         self.state = ScanState::Csi;
                         self.params.clear();
                         self.has_intermediate = false;
+                    }
+                    b']' => {
+                        self.state = ScanState::Osc;
+                        self.params.clear();
+                        self.osc_overflow = false;
                     }
                     0x1b => {}
                     _ => self.state = ScanState::Ground,
@@ -833,9 +998,44 @@ impl QueryScanner {
                     }
                     _ => self.state = ScanState::Ground,
                 },
+                ScanState::Osc => match byte {
+                    0x07 => {
+                        if let Some(query) = self.finish_osc(b"\x07") {
+                            found.push(query);
+                        }
+                        self.state = ScanState::Ground;
+                    }
+                    0x1b => self.state = ScanState::OscEscape,
+                    _ => {
+                        if self.params.len() < MAX_OSC_PARAMS {
+                            self.params.push(byte);
+                        } else {
+                            self.osc_overflow = true;
+                        }
+                    }
+                },
+                ScanState::OscEscape => {
+                    if byte == b'\\' {
+                        if let Some(query) = self.finish_osc(b"\x1b\\") {
+                            found.push(query);
+                        }
+                    }
+                    self.state = ScanState::Ground;
+                }
             }
         }
         found
+    }
+
+    fn finish_osc(&mut self, terminator: &[u8]) -> Option<TermQuery> {
+        if self.osc_overflow || !matches!(self.params.as_slice(), b"10;?" | b"11;?") {
+            return None;
+        }
+        let mut raw = Vec::with_capacity(2 + self.params.len() + terminator.len());
+        raw.extend_from_slice(b"\x1b]");
+        raw.extend_from_slice(&self.params);
+        raw.extend_from_slice(terminator);
+        Some(TermQuery::OscColor(raw))
     }
 }
 
@@ -894,6 +1094,19 @@ mod tests {
             found.extend(scanner.scan(&[*byte]));
         }
         assert_eq!(found, vec![TermQuery::PrimaryDeviceAttributes]);
+    }
+
+    #[test]
+    fn forwards_osc_color_queries_verbatim() {
+        let mut scanner = QueryScanner::default();
+        let found = scanner.scan(b"\x1b]11;?\x07\x1b]10;?\x1b\\\x1b]0;title\x07");
+        assert_eq!(
+            found,
+            vec![
+                TermQuery::OscColor(b"\x1b]11;?\x07".to_vec()),
+                TermQuery::OscColor(b"\x1b]10;?\x1b\\".to_vec()),
+            ]
+        );
     }
 
     #[test]
