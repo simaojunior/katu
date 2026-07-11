@@ -76,6 +76,27 @@ pub enum SessionCommand {
     /// Enter scrollback view on the active pane; navigation keys are then
     /// handled by the server until exit (`q`/`Esc`).
     ScrollbackEnter,
+    /// Move focus to the pane in a direction (alt+h/j/k/l by default).
+    FocusDirection {
+        direction: Direction,
+    },
+    /// Move the nearest split divider along an axis (alt+H/J/K/L).
+    ResizeDivider {
+        direction: Direction,
+    },
+    /// Kill the active pane's shell; the sibling takes over the space.
+    ClosePane,
+    /// Kill every pane in the active window.
+    CloseWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Left,
+    Down,
+    Up,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

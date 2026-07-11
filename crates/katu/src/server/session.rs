@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use katu_core::config::StatusBar;
-use katu_core::protocol::SessionCommand;
+use katu_core::protocol::{Direction, SessionCommand};
 use katu_core::session::SessionInfo;
 use katu_core::{timefmt, ENV_AI_CONTEXT, ENV_SESSION};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -546,6 +546,73 @@ impl SessionActor {
                     plan.panes.insert(active);
                 }
             }
+            SessionCommand::FocusDirection { direction } => self.focus_direction(direction, plan),
+            SessionCommand::ResizeDivider { direction } => {
+                let (dir, delta) = match direction {
+                    Direction::Left => (SplitDir::Vertical, -layout::RESIZE_STEP),
+                    Direction::Right => (SplitDir::Vertical, layout::RESIZE_STEP),
+                    Direction::Up => (SplitDir::Horizontal, -layout::RESIZE_STEP),
+                    Direction::Down => (SplitDir::Horizontal, layout::RESIZE_STEP),
+                };
+                let window = &mut self.windows[self.active_window];
+                if !window.zoomed
+                    && layout::resize_divider(&mut window.root, window.active, dir, delta)
+                {
+                    self.relayout();
+                    plan.full = true;
+                }
+            }
+            SessionCommand::ClosePane => {
+                let active = self.windows[self.active_window].active;
+                if let Some(pane) = self.panes.get_mut(&active) {
+                    let _ = pane.killer.kill();
+                }
+            }
+            SessionCommand::CloseWindow => {
+                for id in layout::leaves(&self.windows[self.active_window].root) {
+                    if let Some(pane) = self.panes.get_mut(&id) {
+                        let _ = pane.killer.kill();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Moves focus to the nearest pane in a direction, wezterm-style.
+    fn focus_direction(&mut self, direction: Direction, plan: &mut RenderPlan) {
+        let window = &self.windows[self.active_window];
+        let regions = self.window_regions(window);
+        let Some(&(_, active)) = regions.panes.iter().find(|(id, _)| *id == window.active) else {
+            return;
+        };
+        let candidate = regions
+            .panes
+            .iter()
+            .filter(|(id, _)| *id != window.active)
+            .filter(|(_, r)| match direction {
+                Direction::Left => r.x + r.cols <= active.x,
+                Direction::Right => r.x >= active.x + active.cols,
+                Direction::Up => r.y + r.rows <= active.y,
+                Direction::Down => r.y >= active.y + active.rows,
+            })
+            .filter(|(_, r)| match direction {
+                Direction::Left | Direction::Right => {
+                    spans_overlap(r.y, r.rows, active.y, active.rows)
+                }
+                Direction::Up | Direction::Down => {
+                    spans_overlap(r.x, r.cols, active.x, active.cols)
+                }
+            })
+            .min_by_key(|(_, r)| match direction {
+                Direction::Left => active.x - (r.x + r.cols),
+                Direction::Right => r.x - (active.x + active.cols),
+                Direction::Up => active.y - (r.y + r.rows),
+                Direction::Down => r.y - (active.y + active.rows),
+            })
+            .map(|(id, _)| *id);
+        if let Some(id) = candidate {
+            self.windows[self.active_window].active = id;
+            plan.full = true;
         }
     }
 
@@ -1117,6 +1184,11 @@ fn classify_query(params: &[u8], final_byte: u8) -> Option<TermQuery> {
         (b">" | b">0", b'q') => Some(TermQuery::TerminalVersion),
         _ => None,
     }
+}
+
+/// Whether two 1-D spans share at least one cell.
+fn spans_overlap(a: u16, a_len: u16, b: u16, b_len: u16) -> bool {
+    a.max(b) < (a + a_len).min(b + b_len)
 }
 
 /// Process name from /proc (what wezterm calls foreground_process_name).

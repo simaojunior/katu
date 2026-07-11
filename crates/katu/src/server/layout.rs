@@ -175,6 +175,30 @@ pub fn resize_split(node: &mut Node, target: PaneId, grow: i16) -> bool {
     resize_split(first, target, grow) || resize_split(second, target, grow)
 }
 
+/// Moves the divider of the nearest enclosing split with the given
+/// orientation: positive `delta` moves it right/down. Returns false when
+/// no such split encloses the target.
+pub fn resize_divider(node: &mut Node, target: PaneId, dir: SplitDir, delta: i16) -> bool {
+    let Node::Split {
+        dir: node_dir,
+        ratio,
+        first,
+        second,
+    } = node
+    else {
+        return false;
+    };
+    // Deepest matching split wins: it is the divider next to the pane.
+    if resize_divider(first, target, dir, delta) || resize_divider(second, target, dir, delta) {
+        return true;
+    }
+    if *node_dir == dir && (contains(first, target) || contains(second, target)) {
+        *ratio = (*ratio as i16 + delta).clamp(MIN_RATIO as i16, MAX_RATIO as i16) as u16;
+        return true;
+    }
+    false
+}
+
 /// Replaces the target leaf with a split holding the target and a new pane.
 pub fn split_leaf(node: &mut Node, target: PaneId, dir: SplitDir, new_pane: PaneId) -> bool {
     match node {
@@ -321,6 +345,39 @@ mod tests {
         // Growing pane 2 shrinks pane 1 again.
         assert!(resize_split(&mut root, 2, RESIZE_STEP));
         assert_eq!(regions(&root, AREA).panes[0].1.cols, before);
+    }
+
+    #[test]
+    fn resize_divider_targets_the_matching_axis() {
+        // Vertical split of (1 | 2), then 2 splits horizontally into 2/3.
+        let mut root = Node::Leaf(1);
+        split_leaf(&mut root, 1, SplitDir::Vertical, 2);
+        split_leaf(&mut root, 2, SplitDir::Horizontal, 3);
+        // Moving a vertical divider from pane 3 adjusts the outer split.
+        let before = regions(&root, AREA).panes[0].1.cols;
+        assert!(resize_divider(
+            &mut root,
+            3,
+            SplitDir::Vertical,
+            RESIZE_STEP
+        ));
+        assert!(regions(&root, AREA).panes[0].1.cols > before);
+        // Moving a horizontal divider from pane 3 adjusts the inner split.
+        let top_before = regions(&root, AREA).panes[1].1.rows;
+        assert!(resize_divider(
+            &mut root,
+            3,
+            SplitDir::Horizontal,
+            RESIZE_STEP
+        ));
+        assert!(regions(&root, AREA).panes[1].1.rows > top_before);
+        // Pane 1 has no horizontal ancestor split.
+        assert!(!resize_divider(
+            &mut root,
+            1,
+            SplitDir::Horizontal,
+            RESIZE_STEP
+        ));
     }
 
     #[test]

@@ -55,8 +55,10 @@ impl Default for AiConfig {
     }
 }
 
-/// Key bindings. Every action key is pressed after the prefix, so values
-/// use the `prefix + <key>` form from the PRD.
+/// Key bindings. Values take two forms: `prefix + <key>` (pressed after
+/// the prefix) or `alt + <key>` (a direct Alt chord, wezterm-style). Case
+/// matters for Alt keys: `alt + H` means Alt+Shift+h. Alt `[`, `]`, and
+/// `O` are reserved by terminal escape sequences and cannot be bound.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Bindings {
@@ -67,8 +69,18 @@ pub struct Bindings {
     pub window_new: String,
     pub window_next: String,
     pub window_prev: String,
+    pub window_close: String,
     pub pane_focus_next: String,
+    pub pane_focus_left: String,
+    pub pane_focus_down: String,
+    pub pane_focus_up: String,
+    pub pane_focus_right: String,
+    pub pane_resize_left: String,
+    pub pane_resize_down: String,
+    pub pane_resize_up: String,
+    pub pane_resize_right: String,
     pub pane_zoom: String,
+    pub pane_close: String,
     pub pane_grow: String,
     pub pane_shrink: String,
     pub scrollback: String,
@@ -76,19 +88,31 @@ pub struct Bindings {
 
 impl Default for Bindings {
     fn default() -> Self {
+        // The Alt chords mirror the author's wezterm keys.lua; the prefix
+        // bindings remain as a terminal-agnostic fallback.
         Self {
             prefix: "ctrl+space".into(),
             detach: "prefix + d".into(),
-            split_vertical: "prefix + v".into(),
-            split_horizontal: "prefix + h".into(),
-            window_new: "prefix + c".into(),
+            split_vertical: r"alt + \".into(),
+            split_horizontal: "alt + -".into(),
+            window_new: "alt + n".into(),
             window_next: "prefix + n".into(),
             window_prev: "prefix + p".into(),
+            window_close: "alt + Q".into(),
             pane_focus_next: "prefix + o".into(),
-            pane_zoom: "prefix + z".into(),
+            pane_focus_left: "alt + h".into(),
+            pane_focus_down: "alt + j".into(),
+            pane_focus_up: "alt + k".into(),
+            pane_focus_right: "alt + l".into(),
+            pane_resize_left: "alt + H".into(),
+            pane_resize_down: "alt + J".into(),
+            pane_resize_up: "alt + K".into(),
+            pane_resize_right: "alt + L".into(),
+            pane_zoom: "alt + z".into(),
+            pane_close: "alt + q".into(),
             pane_grow: "prefix + =".into(),
             pane_shrink: "prefix + -".into(),
-            scrollback: "prefix + [".into(),
+            scrollback: "alt + y".into(),
         }
     }
 }
@@ -159,8 +183,10 @@ mod tests {
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert_eq!(config.bindings.prefix, "ctrl+space");
-        assert_eq!(config.bindings.split_vertical, "prefix + v");
-        assert_eq!(config.bindings.window_new, "prefix + c");
+        assert_eq!(config.bindings.split_vertical, r"alt + \");
+        assert_eq!(config.bindings.window_new, "alt + n");
+        assert_eq!(config.bindings.pane_focus_left, "alt + h");
+        assert_eq!(config.bindings.pane_resize_left, "alt + H");
     }
 
     #[test]
@@ -182,6 +208,8 @@ mod tests {
         let mut expected = Config::default();
         expected.ui.theme = "minimal".into();
         expected.ui.status_bar = StatusBar::Hidden;
+        expected.bindings.split_vertical = "prefix + v".into();
+        expected.bindings.split_horizontal = "prefix + h".into();
         assert_eq!(config, expected);
     }
 
