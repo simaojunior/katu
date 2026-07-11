@@ -24,21 +24,27 @@ Detach with `ctrl+space` then `d`. The shell keeps running in the background.
 
 ## Keybindings
 
-Every action is the prefix (`ctrl+space` by default) followed by one key:
+Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 
 | Keys         | Action                                  |
 | ------------ | --------------------------------------- |
+| `alt` `\`    | Split pane side by side                 |
+| `alt` `-`    | Split pane stacked                      |
+| `alt` `h/j/k/l` | Focus the pane in that direction     |
+| `alt` `H/J/K/L` | Move the nearest divider left/down/up/right |
+| `alt` `z`    | Zoom: toggle the pane to full window    |
+| `alt` `q`    | Close the pane (kills its shell)        |
+| `alt` `Q`    | Close the window and all its panes      |
+| `alt` `n`    | New window                              |
+| `alt` `1`–`9` | Jump to window by tab number           |
+| `alt` `y`    | Scrollback view (see below)             |
 | `prefix` `d` | Detach (session keeps running)          |
-| `prefix` `v` | Split pane, vertical divider (side by side) |
-| `prefix` `h` | Split pane, horizontal divider (stacked) |
+| `prefix` `n` / `p` | Next / previous window            |
 | `prefix` `o` | Focus next pane                         |
-| `prefix` `z` | Zoom: toggle the pane to full window (`*Z` in the status line) |
 | `prefix` `=` / `-` | Grow / shrink the pane inside its split |
-| `prefix` `[` | Scrollback view (see below)             |
-| `prefix` `c` | New window                              |
-| `prefix` `n` | Next window                             |
-| `prefix` `p` | Previous window                         |
 | `prefix` `1`–`9` | Jump to window by tab number        |
+
+Every action is rebindable (see Configuration): values take the form `alt + <key>` or `prefix + <key>`. Case matters for Alt (`alt + H` is Alt+Shift+h); `alt + [`, `alt + ]`, and `alt + O` are reserved by terminal escape sequences.
 
 A pane closes when its shell exits; the sibling pane takes over the space.
 
@@ -50,7 +56,7 @@ By default the bar appears only when you have more than one window (`status_bar 
 
 ### Scrollback
 
-`prefix` `[` opens the pane's history (1000 lines). While the `[scroll n]` badge is showing:
+`alt` `y` opens the pane's history (1000 lines). While the `[scroll n]` badge is showing:
 
 | Keys | Action |
 | --- | --- |
@@ -90,16 +96,26 @@ context_directory = "~/.katu/ai-contexts/"
 [bindings]
 prefix = "ctrl+space"
 detach = "prefix + d"
-split_vertical = "prefix + v"
-split_horizontal = "prefix + h"
-window_new = "prefix + c"
+split_vertical = "alt + \\"    # side by side
+split_horizontal = "alt + -"   # stacked
+window_new = "alt + n"
 window_next = "prefix + n"
 window_prev = "prefix + p"
+window_close = "alt + Q"
+pane_focus_left = "alt + h"
+pane_focus_down = "alt + j"
+pane_focus_up = "alt + k"
+pane_focus_right = "alt + l"
 pane_focus_next = "prefix + o"
-pane_zoom = "prefix + z"
+pane_resize_left = "alt + H"
+pane_resize_down = "alt + J"
+pane_resize_up = "alt + K"
+pane_resize_right = "alt + L"
+pane_zoom = "alt + z"
+pane_close = "alt + q"
 pane_grow = "prefix + ="
 pane_shrink = "prefix + -"
-scrollback = "prefix + ["
+scrollback = "alt + y"
 ```
 
 ## Architecture
