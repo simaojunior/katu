@@ -79,34 +79,41 @@ impl Segment {
     }
 }
 
+/// wezterm.nerdfonts.fa_calendar
+const CALENDAR: &str = "";
+
 /// Hour → clock glyph, copied from the wezterm config.
 const TIME_ICONS: [&str; 24] = [
-    "", "", "", "", "", "", "", "", "", "", "󰗲", "", "", "󰗲", "", "", "", "", "", "󰗲", "", "", "",
-    "",
+    "", "", "", "", "", "", "", "", "", "", "󰗲", "", "", "󰗲", "", "", "", "", "",
+    "󰗲", "", "", "", "",
 ];
 
 /// Process → colored icon; the glyphs come from the wezterm config.
 fn process_icon(name: &str) -> Segment {
     let (color, icon): ((u8, u8, u8), &str) = match name {
         "docker" | "docker-compose" => (carbon::BLUE, "󰡨"),
-        "nvim" | "vim" => (carbon::GREEN, ""),
+        "nvim" => (carbon::GREEN, ""),
+        "bob" => (carbon::BLUE, ""),
+        "vim" => (carbon::GREEN, ""),
         "node" => (carbon::GREEN, "󰋘"),
-        "zsh" => (carbon::PEACH, ""),
-        "bash" => (carbon::OVERLAY1, ""),
-        "fish" => (carbon::PEACH, ""),
-        "htop" => (carbon::YELLOW, ""),
-        "btop" => (carbon::ROSEWATER, ""),
-        "cargo" | "rustc" => (carbon::PEACH, ""),
-        "go" => (carbon::SAPPHIRE, ""),
+        "zsh" | "fish" => (carbon::PEACH, ""),
+        "bash" => (carbon::OVERLAY1, ""),
+        "htop" => (carbon::YELLOW, ""),
+        "btop" => (carbon::ROSEWATER, ""),
+        "go" => (carbon::SAPPHIRE, ""),
         "git" => (carbon::PEACH, "󰊢"),
         "lazygit" => (carbon::MAUVE, "󰊢"),
-        "lua" => (carbon::BLUE, ""),
+        "lua" => (carbon::BLUE, ""),
         "wget" => (carbon::YELLOW, "󰄠"),
-        "curl" => (carbon::YELLOW, ""),
-        "gh" => (carbon::MAUVE, ""),
+        "curl" => (carbon::YELLOW, ""),
+        "gh" => (carbon::MAUVE, ""),
+        "flatpak" => (carbon::BLUE, "󰏖"),
         "dotnet" => (carbon::MAUVE, "󰪮"),
-        "bun" => (carbon::SUBTEXT0, ""),
-        "claude" | ".claude-unwrapped" => (carbon::PEACH, "󰚩"),
+        "paru" | "yay" => (carbon::MAUVE, "󰣇"),
+        "bun" => (carbon::SUBTEXT0, ""),
+        "opencode" => (carbon::SUBTEXT0, ""),
+        ".claude-unwrapped" => (carbon::PEACH, "󰚩"),
+        "cargo" | "rustc" => (carbon::PEACH, ""),
         "" => (carbon::RED, "󰌾"),
         other => return Segment::new(carbon::BLUE, false, format!("[{other}]")),
     };
@@ -195,7 +202,7 @@ pub fn draw(buf: &mut Vec<u8>, row: u16, cols: u16, session: &str, tabs: &[Windo
 
     let (hour, clock) = local_time();
     let mut right = vec![
-        Segment::new(carbon::MAUVE, true, format!(" {clock}")),
+        Segment::new(carbon::MAUVE, true, format!(" {CALENDAR}  {clock}")),
         Segment::new(carbon::SEPARATOR, false, format!(" {}  ", TIME_ICONS[hour])),
     ];
     if let Some((capacity, charging)) = battery() {
@@ -265,9 +272,19 @@ mod tests {
 
     #[test]
     fn known_processes_get_icons_and_unknown_get_brackets() {
-        assert_eq!(process_icon("nvim").text, "");
-        assert_eq!(process_icon("bash").text, "");
+        // Exact glyphs from the wezterm config (see fix via tab.lua).
+        assert_eq!(process_icon("nvim").text, "\u{e6ae}");
+        assert_eq!(process_icon("vim").text, "\u{e7c5}");
+        assert_eq!(process_icon("bash").text, "\u{ebca}");
+        assert_eq!(process_icon("fish").text, "\u{e795}");
         assert_eq!(process_icon("weird-tool").text, "[weird-tool]");
+        for name in [
+            "docker", "zsh", "htop", "btop", "cargo", "go", "git", "lazygit",
+        ] {
+            let icon = process_icon(name);
+            assert!(!icon.text.is_empty(), "{name} icon missing");
+            assert!(!icon.text.starts_with('['), "{name} fell back to brackets");
+        }
     }
 
     #[test]
