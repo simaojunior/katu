@@ -224,6 +224,7 @@ struct Pane {
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
+    queries: QueryScanner,
 }
 
 impl Pane {
@@ -239,6 +240,33 @@ impl Pane {
         if crashed {
             warn!("terminal parser crashed; resetting pane grid");
             self.parser = vt100::Parser::new(self.rows, self.cols, 0);
+        }
+        // The pane's terminal is katu's grid, so queries that applications
+        // block on (fish probes DA at startup) must be answered here — the
+        // real terminal never sees them.
+        for query in self.queries.scan(bytes) {
+            let _ = self.input_tx.send(self.query_reply(query));
+        }
+    }
+
+    fn query_reply(&self, query: TermQuery) -> Vec<u8> {
+        match query {
+            // "VT102": honest about the feature set the grid emulates.
+            TermQuery::PrimaryDeviceAttributes => b"\x1b[?6c".to_vec(),
+            // "VT220 v1.0": a generic, uninteresting terminal identity.
+            TermQuery::SecondaryDeviceAttributes => b"\x1b[>1;10;0c".to_vec(),
+            TermQuery::DeviceStatus => b"\x1b[0n".to_vec(),
+            TermQuery::CursorPosition => {
+                let (row, col) = self.parser.screen().cursor_position();
+                format!("\x1b[{};{}R", row + 1, col + 1).into_bytes()
+            }
+            TermQuery::CursorPositionDec => {
+                let (row, col) = self.parser.screen().cursor_position();
+                format!("\x1b[?{};{}R", row + 1, col + 1).into_bytes()
+            }
+            TermQuery::TerminalVersion => {
+                format!("\x1bP>|katu {}\x1b\\", env!("CARGO_PKG_VERSION")).into_bytes()
+            }
         }
     }
 
@@ -510,6 +538,9 @@ impl SessionActor {
         }
         cmd.env(ENV_SESSION, &self.shared.name);
         cmd.env(ENV_AI_CONTEXT, &self.shared.ai_context_path);
+        // The pane runs against katu's grid, not the user's terminal, so
+        // advertise the feature set the grid actually emulates.
+        cmd.env("TERM", "screen-256color");
 
         let mut child = pair
             .slave
@@ -580,6 +611,7 @@ impl SessionActor {
                 master: pair.master,
                 killer,
                 pid,
+                queries: QueryScanner::default(),
             },
         );
         Ok(id)
@@ -725,6 +757,100 @@ impl SessionActor {
     }
 }
 
+/// Terminal queries that applications send and block on until answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TermQuery {
+    /// `CSI c` — fish waits up to 10s on this at startup.
+    PrimaryDeviceAttributes,
+    /// `CSI > c`
+    SecondaryDeviceAttributes,
+    /// `CSI 5 n`
+    DeviceStatus,
+    /// `CSI 6 n`
+    CursorPosition,
+    /// `CSI ? 6 n`
+    CursorPositionDec,
+    /// `CSI > q` (XTVERSION)
+    TerminalVersion,
+}
+
+/// Recognizes terminal queries in a PTY output stream, correctly across
+/// chunk boundaries. Only CSI-style queries are handled; OSC/DCS queries
+/// (color introspection, terminfo) go unanswered, which applications treat
+/// as "unsupported" once the DA answer arrives.
+#[derive(Default)]
+struct QueryScanner {
+    state: ScanState,
+    params: Vec<u8>,
+    has_intermediate: bool,
+}
+
+#[derive(Default, PartialEq)]
+enum ScanState {
+    #[default]
+    Ground,
+    Escape,
+    Csi,
+}
+
+impl QueryScanner {
+    fn scan(&mut self, bytes: &[u8]) -> Vec<TermQuery> {
+        let mut found = Vec::new();
+        for &byte in bytes {
+            match self.state {
+                ScanState::Ground => {
+                    if byte == 0x1b {
+                        self.state = ScanState::Escape;
+                    }
+                }
+                ScanState::Escape => match byte {
+                    b'[' => {
+                        self.state = ScanState::Csi;
+                        self.params.clear();
+                        self.has_intermediate = false;
+                    }
+                    0x1b => {}
+                    _ => self.state = ScanState::Ground,
+                },
+                ScanState::Csi => match byte {
+                    // Parameter bytes, including the `>` / `?` markers.
+                    0x30..=0x3f => {
+                        if self.params.len() < 16 {
+                            self.params.push(byte);
+                        }
+                    }
+                    // Intermediates (e.g. the space in `CSI 6 SP q`,
+                    // cursor-style) mean this is not a query.
+                    0x20..=0x2f => self.has_intermediate = true,
+                    0x1b => self.state = ScanState::Escape,
+                    0x40..=0x7e => {
+                        if !self.has_intermediate && self.params.len() < 16 {
+                            if let Some(query) = classify_query(&self.params, byte) {
+                                found.push(query);
+                            }
+                        }
+                        self.state = ScanState::Ground;
+                    }
+                    _ => self.state = ScanState::Ground,
+                },
+            }
+        }
+        found
+    }
+}
+
+fn classify_query(params: &[u8], final_byte: u8) -> Option<TermQuery> {
+    match (params, final_byte) {
+        (b"" | b"0", b'c') => Some(TermQuery::PrimaryDeviceAttributes),
+        (b">" | b">0", b'c') => Some(TermQuery::SecondaryDeviceAttributes),
+        (b"5", b'n') => Some(TermQuery::DeviceStatus),
+        (b"6", b'n') => Some(TermQuery::CursorPosition),
+        (b"?6", b'n') => Some(TermQuery::CursorPositionDec),
+        (b">" | b">0", b'q') => Some(TermQuery::TerminalVersion),
+        _ => None,
+    }
+}
+
 /// Creates the AI context file with owner-only permissions (PRD §5.3) so
 /// external AI CLIs inherit a safe file no matter their umask.
 fn ensure_private_file(path: &Path) -> Result<()> {
@@ -738,4 +864,51 @@ fn ensure_private_file(path: &Path) -> Result<()> {
         .open(path)
         .with_context(|| format!("failed to create {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_common_queries() {
+        let mut scanner = QueryScanner::default();
+        let found = scanner.scan(b"hello\x1b[c\x1b[>0c\x1b[5n\x1b[6n\x1b[>0q");
+        assert_eq!(
+            found,
+            vec![
+                TermQuery::PrimaryDeviceAttributes,
+                TermQuery::SecondaryDeviceAttributes,
+                TermQuery::DeviceStatus,
+                TermQuery::CursorPosition,
+                TermQuery::TerminalVersion,
+            ]
+        );
+    }
+
+    #[test]
+    fn recognizes_queries_split_across_chunks() {
+        let mut scanner = QueryScanner::default();
+        let mut found = Vec::new();
+        for byte in b"fish startup \x1b[0c done" {
+            found.extend(scanner.scan(&[*byte]));
+        }
+        assert_eq!(found, vec![TermQuery::PrimaryDeviceAttributes]);
+    }
+
+    #[test]
+    fn ignores_non_queries() {
+        let mut scanner = QueryScanner::default();
+        // Cursor movement, colors, cursor-style set (intermediate space),
+        // kitty keyboard probe, and a plain DA-like final with params.
+        let found = scanner.scan(b"\x1b[2J\x1b[1;31mred\x1b[6 q\x1b[?u\x1b[38;5;196mc");
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn ignores_overlong_parameter_strings() {
+        let mut scanner = QueryScanner::default();
+        let found = scanner.scan(b"\x1b[0000000000000000000c");
+        assert!(found.is_empty(), "{found:?}");
+    }
 }

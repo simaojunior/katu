@@ -105,7 +105,7 @@ The workspace has two crates:
 
 ## Roadmap
 
-- v0.3 — scrollback/copy mode, pane zoom and resize, terminal query passthrough (DA/OSC replies), status line themes
+- v0.3 — scrollback/copy mode, pane zoom and resize, OSC color-query passthrough, status line themes
 - Later — remote session sharing, cloud sync (PRD §6)
 
 ## License
