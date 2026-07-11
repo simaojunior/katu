@@ -159,33 +159,86 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Forwards stdin to the server, intercepting prefix sequences and Alt
-/// chords. Alt+key arrives as ESC+key in one read; a lone ESC at the end
-/// of a read is a real Escape press and is forwarded untouched, so vim
-/// stays responsive.
-fn forward_stdin(writer: &Mutex<UnixStream>, detached: &AtomicBool, keymap: &KeyMap) {
-    let mut stdin = std::io::stdin();
-    let mut buf = [0u8; 4096];
-    let mut pending_prefix = false;
-    loop {
-        let n = match stdin.read(&mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
+/// What the input scanner decided to do with a span of stdin bytes,
+/// in order.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Forward(Vec<u8>),
+    Command(SessionCommand),
+    Detach,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum SeqState {
+    #[default]
+    Ground,
+    /// Inside `ESC [ … final`.
+    Csi,
+    /// Inside `ESC ] … (BEL | ESC \)`.
+    Osc,
+    OscEsc,
+    /// Inside `ESC P … ESC \`.
+    Dcs,
+    DcsEsc,
+    /// `ESC O` + one byte.
+    Ss3,
+}
+
+/// Scans stdin, separating real keystrokes from terminal-generated escape
+/// sequences. This matters because terminal *replies* (e.g. the OSC color
+/// answers katu forwards for panes) arrive on stdin and end with the
+/// String Terminator `ESC \` — the same bytes as Alt+\. Bytes inside
+/// CSI/OSC/DCS/SS3 sequences are forwarded verbatim and never match
+/// chords. Sequence state persists across reads; a lone ESC at the end of
+/// a read is a real Escape press and is flushed immediately.
+#[derive(Default)]
+struct InputScanner {
+    pending_prefix: bool,
+    seq: SeqState,
+}
+
+impl InputScanner {
+    fn scan(&mut self, keymap: &KeyMap, chunk: &[u8]) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let mut out: Vec<u8> = Vec::with_capacity(chunk.len() + 1);
+        let command = |actions: &mut Vec<Action>, out: &mut Vec<u8>, cmd| {
+            if !out.is_empty() {
+                actions.push(Action::Forward(std::mem::take(out)));
+            }
+            actions.push(cmd);
         };
-        let mut out = Vec::with_capacity(n + 1);
         let mut i = 0;
-        while i < n {
-            let byte = buf[i];
-            if pending_prefix {
-                pending_prefix = false;
+        while i < chunk.len() {
+            let byte = chunk[i];
+
+            // Inside an escape sequence: forward verbatim, track the end.
+            if self.seq != SeqState::Ground {
+                out.push(byte);
+                self.seq = match (self.seq, byte) {
+                    (SeqState::Csi, 0x40..=0x7e) => SeqState::Ground,
+                    (SeqState::Csi, _) => SeqState::Csi,
+                    (SeqState::Osc, 0x07) => SeqState::Ground,
+                    (SeqState::Osc, 0x1b) => SeqState::OscEsc,
+                    (SeqState::Osc, _) => SeqState::Osc,
+                    (SeqState::OscEsc, b'\\') => SeqState::Ground,
+                    (SeqState::OscEsc, _) => SeqState::Osc,
+                    (SeqState::Dcs, 0x1b) => SeqState::DcsEsc,
+                    (SeqState::Dcs, _) => SeqState::Dcs,
+                    (SeqState::DcsEsc, b'\\') => SeqState::Ground,
+                    (SeqState::DcsEsc, _) => SeqState::Dcs,
+                    (SeqState::Ss3, _) => SeqState::Ground,
+                    (SeqState::Ground, _) => unreachable!(),
+                };
+                i += 1;
+                continue;
+            }
+
+            if self.pending_prefix {
+                self.pending_prefix = false;
                 if keymap.detach == KeyBinding::Prefixed(byte) {
-                    detach(writer, detached);
-                    return;
-                }
-                if let Some(command) = keymap.prefixed_command(byte) {
-                    if send_command(writer, &mut out, command).is_err() {
-                        return;
-                    }
+                    command(&mut actions, &mut out, Action::Detach);
+                } else if let Some(cmd) = keymap.prefixed_command(byte) {
+                    command(&mut actions, &mut out, Action::Command(cmd));
                 } else {
                     out.push(keymap.prefix);
                     out.push(byte);
@@ -194,47 +247,102 @@ fn forward_stdin(writer: &Mutex<UnixStream>, detached: &AtomicBool, keymap: &Key
                 continue;
             }
             if byte == keymap.prefix {
-                pending_prefix = true;
+                self.pending_prefix = true;
                 i += 1;
                 continue;
             }
-            if byte == 0x1b && i + 1 < n {
-                let next = buf[i + 1];
-                if keymap.detach == KeyBinding::Alt(next) {
-                    detach(writer, detached);
-                    return;
-                }
-                if let Some(command) = keymap.alt_command(next) {
-                    if send_command(writer, &mut out, command).is_err() {
-                        return;
+            if byte == 0x1b {
+                let Some(&next) = chunk.get(i + 1) else {
+                    // Lone trailing ESC: a real Escape press.
+                    out.push(byte);
+                    i += 1;
+                    continue;
+                };
+                match next {
+                    b'[' => {
+                        out.extend_from_slice(&[byte, next]);
+                        self.seq = SeqState::Csi;
+                        i += 2;
+                        continue;
                     }
+                    b']' => {
+                        out.extend_from_slice(&[byte, next]);
+                        self.seq = SeqState::Osc;
+                        i += 2;
+                        continue;
+                    }
+                    b'P' => {
+                        out.extend_from_slice(&[byte, next]);
+                        self.seq = SeqState::Dcs;
+                        i += 2;
+                        continue;
+                    }
+                    b'O' => {
+                        out.extend_from_slice(&[byte, next]);
+                        self.seq = SeqState::Ss3;
+                        i += 2;
+                        continue;
+                    }
+                    0x1b => {
+                        // ESC ESC: forward one, re-examine the second.
+                        out.push(byte);
+                        i += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+                if keymap.detach == KeyBinding::Alt(next) {
+                    command(&mut actions, &mut out, Action::Detach);
                     i += 2;
                     continue;
                 }
+                if let Some(cmd) = keymap.alt_command(next) {
+                    command(&mut actions, &mut out, Action::Command(cmd));
+                    i += 2;
+                    continue;
+                }
+                out.extend_from_slice(&[byte, next]);
+                i += 2;
+                continue;
             }
             out.push(byte);
             i += 1;
         }
-        if !out.is_empty() && send_frame(writer, &frame::encode(frame::STDIN, &out)).is_err() {
-            return;
+        if !out.is_empty() {
+            actions.push(Action::Forward(out));
         }
+        actions
     }
 }
 
-/// Flushes typed-ahead input (to keep key order), then sends the command.
-fn send_command(
-    writer: &Mutex<UnixStream>,
-    out: &mut Vec<u8>,
-    command: SessionCommand,
-) -> std::io::Result<()> {
-    let Ok(payload) = serde_json::to_vec(&command) else {
-        return Ok(());
-    };
-    if !out.is_empty() {
-        send_frame(writer, &frame::encode(frame::STDIN, out))?;
-        out.clear();
+/// Forwards stdin to the server, intercepting prefix sequences and Alt
+/// chords while passing terminal escape sequences through untouched.
+fn forward_stdin(writer: &Mutex<UnixStream>, detached: &AtomicBool, keymap: &KeyMap) {
+    let mut stdin = std::io::stdin();
+    let mut buf = [0u8; 4096];
+    let mut scanner = InputScanner::default();
+    loop {
+        let n = match stdin.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        for action in scanner.scan(keymap, &buf[..n]) {
+            let sent = match action {
+                Action::Forward(bytes) => send_frame(writer, &frame::encode(frame::STDIN, &bytes)),
+                Action::Command(command) => match serde_json::to_vec(&command) {
+                    Ok(payload) => send_frame(writer, &frame::encode(frame::COMMAND, &payload)),
+                    Err(_) => Ok(()),
+                },
+                Action::Detach => {
+                    detach(writer, detached);
+                    return;
+                }
+            };
+            if sent.is_err() {
+                return;
+            }
+        }
     }
-    send_frame(writer, &frame::encode(frame::COMMAND, &payload))
 }
 
 fn detach(writer: &Mutex<UnixStream>, detached: &AtomicBool) {
@@ -327,6 +435,92 @@ mod tests {
         // Unbound keys fall through.
         assert_eq!(keymap.alt_command(b'x'), None);
         assert_eq!(keymap.prefixed_command(b'0'), None);
+    }
+
+    fn scan(scanner: &mut InputScanner, bytes: &[u8]) -> Vec<Action> {
+        scanner.scan(&KeyMap::from_bindings(&Bindings::default()), bytes)
+    }
+
+    #[test]
+    fn osc_color_reply_does_not_trigger_a_split() {
+        // Regression: the terminal's OSC 11 reply ends with ST (ESC \),
+        // the same bytes as Alt+\ — it must pass through, not split.
+        let mut scanner = InputScanner::default();
+        let reply = b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\";
+        assert_eq!(
+            scan(&mut scanner, reply),
+            vec![Action::Forward(reply.to_vec())]
+        );
+    }
+
+    #[test]
+    fn dcs_reply_does_not_trigger_chords() {
+        let mut scanner = InputScanner::default();
+        let reply = b"\x1bP>|ghostty 1.3.1\x1b\\";
+        assert_eq!(
+            scan(&mut scanner, reply),
+            vec![Action::Forward(reply.to_vec())]
+        );
+    }
+
+    #[test]
+    fn escape_sequences_split_across_reads_stay_verbatim() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"\x1b]11;rgb:aa"),
+            vec![Action::Forward(b"\x1b]11;rgb:aa".to_vec())]
+        );
+        // Still inside the OSC: the terminator must not become a chord.
+        assert_eq!(
+            scan(&mut scanner, b"aa/bbbb\x1b\\"),
+            vec![Action::Forward(b"aa/bbbb\x1b\\".to_vec())]
+        );
+        // Back in ground state: a real Alt+\ chord works again.
+        assert_eq!(
+            scan(&mut scanner, b"\x1b\\"),
+            vec![Action::Command(SessionCommand::SplitVertical)]
+        );
+    }
+
+    #[test]
+    fn arrow_keys_and_ss3_pass_through() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"\x1b[A\x1bOB"),
+            vec![Action::Forward(b"\x1b[A\x1bOB".to_vec())]
+        );
+    }
+
+    #[test]
+    fn alt_chords_still_fire_and_keep_input_order() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"ls\x1bz"),
+            vec![
+                Action::Forward(b"ls".to_vec()),
+                Action::Command(SessionCommand::ZoomToggle),
+            ]
+        );
+    }
+
+    #[test]
+    fn lone_trailing_escape_is_flushed() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"\x1b"),
+            vec![Action::Forward(b"\x1b".to_vec())]
+        );
+        // The next read starts fresh — plain text stays plain.
+        assert_eq!(
+            scan(&mut scanner, b"x"),
+            vec![Action::Forward(b"x".to_vec())]
+        );
+    }
+
+    #[test]
+    fn prefix_detach_still_works() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(scan(&mut scanner, b"\x00d"), vec![Action::Detach]);
     }
 
     #[test]
