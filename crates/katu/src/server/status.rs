@@ -215,7 +215,8 @@ pub fn draw(
                 crate::agents::AgentStatus::Busy => carbon::RED,
                 crate::agents::AgentStatus::Idle => carbon::GREEN,
             };
-            left.push(Segment::new(color, true, " \u{f06a9}"));
+            // Trailing space: the glyph overflows its cell visually.
+            left.push(Segment::new(color, true, " \u{f06a9} "));
         }
         left.push(Segment::new(carbon::SURFACE1, false, " ▕"));
     }
@@ -239,9 +240,10 @@ pub fn draw(
             crate::agents::AgentStatus::Busy => carbon::RED,
             crate::agents::AgentStatus::Idle => carbon::GREEN,
         };
-        right.push(Segment::new(color, true, " \u{f06a9}"));
+        // Trailing space: the glyph overflows its cell visually.
+        right.push(Segment::new(color, true, " \u{f06a9} "));
     }
-    right.push(Segment::new(carbon::PINK, true, format!(" 󰍹 {session} ")));
+    right.push(Segment::new(carbon::PINK, true, format!("  󰍹  {session} ")));
 
     compose(buf, row, cols, &left, &right);
 }
