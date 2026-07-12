@@ -40,7 +40,11 @@ receives all input.
   running, its screen is preserved, and the toggle brings it back.
 - The popup closes for real when its process exits, or with `alt` `q`
   while it is open.
-- One popup exists per session; both toggles re-show it once summoned.
+- The shell and AI popups are **independent** (each keeps its own process
+  and screen); one shows at a time, and the toggles switch between them.
+- Opening the picker over another popup remembers it: when the picker
+  closes, the covered popup comes back — so `alt` `u` over your AI popup
+  never loses it.
 - A hidden AI popup still shows its robot status marker on the right of
   the status line, so a waiting agent is never invisible.
 - `katu agents` lists popup agents with the location `session:popup`, and
