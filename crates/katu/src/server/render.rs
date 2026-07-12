@@ -81,6 +81,41 @@ pub fn draw_status(
     buf.extend_from_slice(b"\x1b[0m");
 }
 
+/// Draws a popup's frame (the rectangle *around* the content rect) with a
+/// label on the top border, e.g. `╭─ ai ────╮`.
+pub fn draw_popup_frame(buf: &mut Vec<u8>, rect: Rect, label: &str) {
+    if rect.cols < 2 || rect.rows < 2 {
+        return;
+    }
+    buf.extend_from_slice(b"\x1b[0m\x1b[1m");
+    let inner = rect.cols - 2;
+    let label: String = format!(" {label} ").chars().take(inner as usize).collect();
+    let label_len = label.chars().count() as u16;
+
+    move_to(buf, rect.y, rect.x);
+    buf.extend_from_slice("╭─".as_bytes());
+    buf.extend_from_slice(label.as_bytes());
+    for _ in 0..inner.saturating_sub(label_len + 1) {
+        buf.extend_from_slice("─".as_bytes());
+    }
+    buf.extend_from_slice("╮".as_bytes());
+
+    for row in 1..rect.rows.saturating_sub(1) {
+        move_to(buf, rect.y + row, rect.x);
+        buf.extend_from_slice("│".as_bytes());
+        move_to(buf, rect.y + row, rect.x + rect.cols - 1);
+        buf.extend_from_slice("│".as_bytes());
+    }
+
+    move_to(buf, rect.y + rect.rows - 1, rect.x);
+    buf.extend_from_slice("╰".as_bytes());
+    for _ in 0..inner {
+        buf.extend_from_slice("─".as_bytes());
+    }
+    buf.extend_from_slice("╯".as_bytes());
+    buf.extend_from_slice(b"\x1b[0m");
+}
+
 /// Draws the scrollback indicator in the pane's top-right corner, e.g.
 /// `[scroll 42]`.
 pub fn draw_scroll_badge(buf: &mut Vec<u8>, rect: Rect, offset: usize) {
@@ -177,6 +212,24 @@ mod tests {
         // "[scroll 7]" is 10 chars → starts at column 31 (1-based).
         assert!(out.contains("\x1b[1;31H"), "{out:?}");
         assert!(out.contains("[scroll 7]"), "{out:?}");
+    }
+
+    #[test]
+    fn popup_frame_has_corners_and_label() {
+        let mut buf = Vec::new();
+        let rect = Rect {
+            x: 10,
+            y: 5,
+            cols: 40,
+            rows: 12,
+        };
+        draw_popup_frame(&mut buf, rect, "ai");
+        let out = render(&buf);
+        assert!(out.contains("╭─ ai "), "{out:?}");
+        assert!(out.contains('╮'), "{out:?}");
+        assert!(out.contains('╰'), "{out:?}");
+        assert!(out.contains('╯'), "{out:?}");
+        assert!(out.contains("\x1b[6;11H"), "top-left position: {out:?}");
     }
 
     #[test]

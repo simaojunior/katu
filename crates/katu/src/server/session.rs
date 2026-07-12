@@ -219,6 +219,7 @@ pub fn spawn(
         panes: HashMap::new(),
         next_pane_id: 1,
         scroll: None,
+        popup: None,
         output_tx,
         msg_tx: msg_tx.clone(),
         exit_tx,
@@ -241,6 +242,14 @@ struct Window {
     active: PaneId,
     /// When set, the active pane temporarily takes the whole window.
     zoomed: bool,
+}
+
+/// A floating pane drawn over the active window.
+struct Popup {
+    pane: PaneId,
+    visible: bool,
+    /// Whether it runs the AI command (affects the frame label).
+    agent: bool,
 }
 
 struct Pane {
@@ -359,6 +368,9 @@ struct SessionActor {
     /// Pane currently in scrollback view; its navigation keys are handled
     /// here instead of being forwarded to the shell.
     scroll: Option<PaneId>,
+    /// The floating popup pane, if one has been summoned. Hidden popups
+    /// keep their process (and grid) alive.
+    popup: Option<Popup>,
     output_tx: broadcast::Sender<Vec<u8>>,
     msg_tx: mpsc::UnboundedSender<SessionMsg>,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
@@ -420,7 +432,10 @@ impl SessionActor {
             SessionMsg::PaneOutput(id, bytes) => {
                 if let Some(pane) = self.panes.get_mut(&id) {
                     let passthrough = pane.process(&bytes);
-                    let visible = layout::contains(&self.windows[self.active_window].root, id);
+                    let visible = match &self.popup {
+                        Some(popup) if popup.pane == id => popup.visible,
+                        _ => layout::contains(&self.windows[self.active_window].root, id),
+                    };
                     if visible {
                         plan.panes.insert(id);
                         // Color queries go to the attached terminal; its
@@ -446,8 +461,12 @@ impl SessionActor {
                 if self.scroll.is_some() {
                     self.scroll_input(&bytes, plan);
                 } else {
-                    let active = self.windows[self.active_window].active;
-                    if let Some(pane) = self.panes.get(&active) {
+                    // A visible popup grabs all input.
+                    let target = match &self.popup {
+                        Some(popup) if popup.visible => popup.pane,
+                        _ => self.windows[self.active_window].active,
+                    };
+                    if let Some(pane) = self.panes.get(&target) {
                         let _ = pane.input_tx.send(bytes);
                     }
                 }
@@ -477,6 +496,10 @@ impl SessionActor {
             }
             SessionMsg::Panes { reply } => {
                 let mut panes = Vec::new();
+                // The popup is addressed as window 0, pane 0.
+                if let Some(popup) = &self.popup {
+                    panes.push((0, 0, self.panes.get(&popup.pane).and_then(|pane| pane.pid)));
+                }
                 for (wi, window) in self.windows.iter().enumerate() {
                     for (pi, id) in layout::leaves(&window.root).iter().enumerate() {
                         panes.push((
@@ -502,6 +525,26 @@ impl SessionActor {
         if self.scroll.is_some() && command != SessionCommand::ScrollbackEnter {
             self.exit_scrollback(plan);
         }
+        // A visible popup owns the screen: the toggles hide it, alt+q
+        // kills it, and everything else is ignored until it goes away.
+        if self.popup.as_ref().is_some_and(|popup| popup.visible) {
+            match command {
+                SessionCommand::TogglePopup | SessionCommand::ToggleAgentPopup => {
+                    if let Some(popup) = &mut self.popup {
+                        popup.visible = false;
+                    }
+                    plan.full = true;
+                }
+                SessionCommand::ClosePane => {
+                    let pane = self.popup.as_ref().map(|popup| popup.pane);
+                    if let Some(pane) = pane.and_then(|id| self.panes.get_mut(&id)) {
+                        let _ = pane.killer.kill();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match command {
             SessionCommand::SplitVertical => self.split(SplitDir::Vertical, plan),
             SessionCommand::SplitHorizontal => self.split(SplitDir::Horizontal, plan),
@@ -510,6 +553,8 @@ impl SessionActor {
                 let program = self.ai_command.clone();
                 self.open_window(Some(program), plan);
             }
+            SessionCommand::TogglePopup => self.summon_popup(false, plan),
+            SessionCommand::ToggleAgentPopup => self.summon_popup(true, plan),
             SessionCommand::NextWindow => {
                 if self.windows.len() > 1 {
                     self.active_window = (self.active_window + 1) % self.windows.len();
@@ -565,6 +610,13 @@ impl SessionActor {
             }
             SessionCommand::FocusDirection { direction } => self.focus_direction(direction, plan),
             SessionCommand::FocusPane { window, pane } => {
+                // Window 0 addresses the popup (see SessionMsg::Panes).
+                if window == 0 {
+                    if self.popup.is_some() {
+                        self.summon_popup(false, plan);
+                    }
+                    return;
+                }
                 let widx = window.saturating_sub(1) as usize;
                 if widx < self.windows.len() {
                     self.active_window = widx;
@@ -604,6 +656,58 @@ impl SessionActor {
                     }
                 }
             }
+        }
+    }
+
+    /// Shows the popup, summoning it (spawning its process) on first use.
+    /// The caller has already handled the hide direction.
+    fn summon_popup(&mut self, agent: bool, plan: &mut RenderPlan) {
+        if let Some(popup) = &mut self.popup {
+            popup.visible = true;
+            plan.full = true;
+            return;
+        }
+        let cwd = self.pane_cwd(self.windows[self.active_window].active);
+        let rect = self.popup_content_rect();
+        let program = agent.then(|| self.ai_command.clone());
+        match self.spawn_pane(rect, &cwd, program.as_deref()) {
+            Ok(pane) => {
+                self.popup = Some(Popup {
+                    pane,
+                    visible: true,
+                    agent,
+                });
+                plan.full = true;
+            }
+            Err(err) => warn!(%err, "failed to open popup"),
+        }
+    }
+
+    /// The popup's outer rectangle (frame included): centered, 80% of the
+    /// pane area.
+    fn popup_rect(&self) -> Rect {
+        let area = self.pane_area();
+        let cols = (area.cols * 4 / 5).max(area.cols.min(20));
+        let rows = (area.rows * 4 / 5).max(area.rows.min(6));
+        Rect {
+            x: area.x + (area.cols - cols) / 2,
+            y: area.y + (area.rows - rows) / 2,
+            cols,
+            rows,
+        }
+    }
+
+    /// The popup pane's content rectangle, inside the frame.
+    fn popup_content_rect(&self) -> Rect {
+        let rect = self.popup_rect();
+        if rect.cols < 4 || rect.rows < 4 {
+            return rect;
+        }
+        Rect {
+            x: rect.x + 1,
+            y: rect.y + 1,
+            cols: rect.cols - 2,
+            rows: rect.rows - 2,
         }
     }
 
@@ -755,6 +859,11 @@ impl SessionActor {
     /// Removes a dead pane; returns true when the session is over.
     fn remove_pane(&mut self, id: PaneId) -> bool {
         if self.panes.remove(&id).is_none() {
+            return false;
+        }
+        // The popup lives outside the window layout.
+        if self.popup.as_ref().is_some_and(|popup| popup.pane == id) {
+            self.popup = None;
             return false;
         }
         let Some(idx) = self
@@ -948,6 +1057,9 @@ impl SessionActor {
         for window in &self.windows {
             sized.extend(self.window_regions(window).panes);
         }
+        if let Some(popup) = &self.popup {
+            sized.push((popup.pane, self.popup_content_rect()));
+        }
         for (id, rect) in sized {
             if let Some(pane) = self.panes.get_mut(&id) {
                 pane.resize(rect.rows, rect.cols);
@@ -990,6 +1102,7 @@ impl SessionActor {
         }
         self.draw_statusline(&mut buf);
         self.draw_scroll_badge(&mut buf, &regions);
+        self.draw_popup(&mut buf);
         self.place_active_cursor(&mut buf, &regions);
         buf
     }
@@ -1006,8 +1119,24 @@ impl SessionActor {
             }
         }
         self.draw_scroll_badge(&mut buf, &regions);
+        // Always repaint the popup last so background updates that overlap
+        // it can never leave holes.
+        self.draw_popup(&mut buf);
         self.place_active_cursor(&mut buf, &regions);
         buf
+    }
+
+    /// Paints the visible popup — frame, content, cursor — over everything.
+    fn draw_popup(&self, buf: &mut Vec<u8>) {
+        let Some(popup) = &self.popup else { return };
+        if !popup.visible {
+            return;
+        }
+        let label = if popup.agent { "ai" } else { "shell" };
+        render::draw_popup_frame(buf, self.popup_rect(), label);
+        if let Some(pane) = self.panes.get(&popup.pane) {
+            render::draw_pane(buf, pane.parser.screen(), self.popup_content_rect());
+        }
     }
 
     fn draw_statusline(&self, buf: &mut Vec<u8>) {
@@ -1032,8 +1161,17 @@ impl SessionActor {
                 self.size.0,
                 &self.shared.name,
                 &self.window_tabs(),
+                self.popup_agent_status(),
             ),
         }
+    }
+
+    /// Status of an AI agent living in the popup (visible or hidden), so
+    /// the bar can flag it even when the popup is dismissed.
+    fn popup_agent_status(&self) -> Option<crate::agents::AgentStatus> {
+        let popup = self.popup.as_ref()?;
+        let pid = self.panes.get(&popup.pane)?.pid?;
+        crate::agents::pane_agent_status(pid)
     }
 
     /// Tab info for the themed status line: the foreground process and
@@ -1075,6 +1213,15 @@ impl SessionActor {
     }
 
     fn place_active_cursor(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
+        // A visible popup owns the cursor.
+        if let Some(popup) = &self.popup {
+            if popup.visible {
+                if let Some(pane) = self.panes.get(&popup.pane) {
+                    render::place_cursor(buf, pane.parser.screen(), self.popup_content_rect());
+                }
+                return;
+            }
+        }
         let window = &self.windows[self.active_window];
         if let Some((_, rect)) = regions.panes.iter().find(|(id, _)| *id == window.active) {
             if let Some(pane) = self.panes.get(&window.active) {

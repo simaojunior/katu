@@ -175,8 +175,16 @@ fn local_time() -> (usize, String) {
 }
 
 /// Draws the whole status row: tabs left, clock/battery/session right,
-/// on the mantle-colored bar.
-pub fn draw(buf: &mut Vec<u8>, row: u16, cols: u16, session: &str, tabs: &[WindowTab]) {
+/// on the mantle-colored bar. `popup_agent` flags an AI agent living in
+/// the (possibly hidden) popup.
+pub fn draw(
+    buf: &mut Vec<u8>,
+    row: u16,
+    cols: u16,
+    session: &str,
+    tabs: &[WindowTab],
+    popup_agent: Option<crate::agents::AgentStatus>,
+) {
     let mut left = Vec::new();
     for (i, tab) in tabs.iter().enumerate() {
         let text_color = if tab.active {
@@ -224,6 +232,14 @@ pub fn draw(buf: &mut Vec<u8>, row: u16, cols: u16, session: &str, tabs: &[Windo
             format!("{} ", battery_icon(capacity, charging)),
         ));
         right.push(Segment::new(carbon::GREEN, true, format!("{capacity}% ")));
+    }
+    if let Some(agent) = popup_agent {
+        let color = match agent {
+            crate::agents::AgentStatus::Waiting => carbon::YELLOW,
+            crate::agents::AgentStatus::Busy => carbon::RED,
+            crate::agents::AgentStatus::Idle => carbon::GREEN,
+        };
+        right.push(Segment::new(color, true, " \u{f06a9}"));
     }
     right.push(Segment::new(carbon::PINK, true, format!(" 󰍹 {session} ")));
 
@@ -288,7 +304,7 @@ mod tests {
         let mut buf = Vec::new();
         let mut with_agent = tab("claude", "katu", true);
         with_agent.agent = Some(crate::agents::AgentStatus::Waiting);
-        draw(&mut buf, 29, 120, "s", &[with_agent]);
+        draw(&mut buf, 29, 120, "s", &[with_agent], None);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains('\u{f06a9}'), "robot glyph: {out:?}");
         assert!(out.contains("38;2;171;134;0"), "yellow fg: {out:?}");
@@ -323,7 +339,7 @@ mod tests {
     fn draw_shows_tabs_session_and_truecolor() {
         let mut buf = Vec::new();
         let tabs = [tab("nvim", "katu", true), tab("bash", "~", false)];
-        draw(&mut buf, 29, 120, "backend-api", &tabs);
+        draw(&mut buf, 29, 120, "backend-api", &tabs, None);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains("katu"), "{out:?}");
         assert!(out.contains("backend-api"), "{out:?}");
@@ -338,7 +354,7 @@ mod tests {
         let tabs: Vec<_> = (0..20)
             .map(|_| tab("bash", "very-long-dir-name", false))
             .collect();
-        draw(&mut buf, 29, 60, "s", &tabs);
+        draw(&mut buf, 29, 60, "s", &tabs, None);
         // The row is bounded: the right block starts within the 60 cols.
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains("\x1b[30;"), "right block positioned: {out:?}");

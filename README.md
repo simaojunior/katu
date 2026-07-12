@@ -38,6 +38,8 @@ Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 | `alt` `n`    | New window                              |
 | `alt` `1`–`9` | Jump to window by tab number           |
 | `alt` `y`    | Scrollback view (see below)             |
+| `alt` `p`    | Toggle the scratch-shell popup          |
+| `prefix` `a` | Toggle the AI popup                     |
 | `prefix` `d` | Detach (session keeps running)          |
 | `prefix` `n` / `p` | Next / previous window            |
 | `prefix` `o` | Focus next pane                         |
@@ -86,13 +88,13 @@ katu capture | claude "explain this database lock error"
 Katu manages parallel AI agents natively (inspired by [tmux-claude-session-manager](https://github.com/craftzdog/tmux-claude-session-manager)):
 
 ```sh
-katu ai              # launch the AI command: a new window inside a session,
-                     # or a dedicated ai-<dir> session for the current directory
+katu ai              # toggle a floating AI popup inside a session, or start
+                     # a dedicated ai-<dir> session for the current directory
 katu agents          # list agents inside katu: status, name, age, location
 katu agents --pick   # fzf picker; enter jumps to the agent's pane
 ```
 
-`prefix` `a` opens an agent window from inside a session. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
+`prefix` `a` toggles the AI popup: a floating pane over your work, tmux `display-popup` style. Hiding it keeps the agent running; `alt` `p` gives you the same as a scratch shell. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
 
 ## Configuration
 
@@ -163,7 +165,6 @@ The workspace has two crates:
 ## Roadmap
 
 - v0.4 — copy mode (select and yank from scrollback), mouse support
-- v0.5 — floating popup windows (`katu ai` as an overlay, tmux `display-popup` style)
 - Later — remote session sharing, cloud sync (PRD §6)
 
 ## License

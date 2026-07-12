@@ -87,8 +87,10 @@ pub struct Bindings {
     pub pane_grow: String,
     pub pane_shrink: String,
     pub scrollback: String,
-    /// Open a new window running the AI command (`[ai] command`).
-    pub agent_window: String,
+    /// Toggle the floating scratch-shell popup.
+    pub popup: String,
+    /// Toggle the floating AI popup (`[ai] command`).
+    pub agent_popup: String,
 }
 
 impl Default for Bindings {
@@ -118,7 +120,8 @@ impl Default for Bindings {
             pane_grow: "prefix + =".into(),
             pane_shrink: "prefix + -".into(),
             scrollback: "alt + y".into(),
-            agent_window: "prefix + a".into(),
+            popup: "alt + p".into(),
+            agent_popup: "prefix + a".into(),
         }
     }
 }

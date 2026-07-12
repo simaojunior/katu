@@ -97,6 +97,11 @@ pub enum SessionCommand {
     CloseWindow,
     /// Open a new window running the configured AI command (PRD §4.3).
     NewAgentWindow,
+    /// Summon or hide the floating scratch-shell popup. The process keeps
+    /// running while hidden; the popup closes when it exits.
+    TogglePopup,
+    /// Summon or hide the floating AI popup running `[ai] command`.
+    ToggleAgentPopup,
     /// Focus a specific window and pane (both 1-based), e.g. when jumping
     /// to an AI agent from the picker.
     FocusPane {

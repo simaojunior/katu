@@ -42,9 +42,13 @@ pub enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Launch an AI agent: a new window inside a session, or a dedicated
-    /// `ai-<dir>` session for the current directory
-    Ai,
+    /// Launch an AI agent: a floating popup inside a session, or a
+    /// dedicated `ai-<dir>` session for the current directory
+    Ai {
+        /// Open a full window instead of the popup
+        #[arg(long)]
+        window: bool,
+    },
     /// List AI agents running inside katu sessions
     Agents {
         /// Pick an agent with fzf and jump to it
@@ -93,7 +97,7 @@ pub fn run() -> Result<()> {
         Some(Command::Join { name }) => client::join(name),
         Some(Command::List) => client::list(),
         Some(Command::Stop { name, all }) => client::stop(name, all),
-        Some(Command::Ai) => client::ai(),
+        Some(Command::Ai { window }) => client::ai(window),
         Some(Command::Agents { pick }) => client::agents(pick),
         Some(Command::Capture { pane, session }) => client::capture(session, pane),
         Some(Command::Split { horizontal, .. }) => client::command(if horizontal {

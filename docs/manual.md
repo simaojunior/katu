@@ -17,7 +17,7 @@ creating `main` if none exists.
 | `katu stop --all` | Kill the server and every session |
 | `katu split` | Split the current pane side by side (`--horizontal` for stacked) |
 | `katu window new` | Open a new window in the current session |
-| `katu ai` | Launch the AI command: a new window inside a session, or a dedicated `ai-<dir>` session outside |
+| `katu ai` | Launch the AI command: a floating popup inside a session (`--window` for a full window), or a dedicated `ai-<dir>` session outside |
 | `katu agents` | List AI agents running inside katu, most urgent first |
 | `katu agents --pick` | Choose an agent with fzf and jump to its pane |
 | `katu capture [--pane N]` | Print a pane's visible contents, e.g. `katu capture \| claude "explain this"` |
@@ -25,8 +25,24 @@ creating `main` if none exists.
 `split`, `window new`, `ai` (inside form), and `capture` (without
 `--session`) act on the session you are attached to via `$KATU_SESSION`.
 
-> `katu ai` opens a regular window or session, not a floating popup;
-> popup windows are on the roadmap.
+## Popups
+
+A popup is a floating pane drawn over the current window, tmux
+`display-popup` style, centered at 80% of the screen. While it is open it
+receives all input.
+
+- `alt` `p` summons a **scratch shell** popup.
+- `prefix` `a` (or `katu ai`) summons the **AI popup** running
+  `[ai] command`.
+- Pressing the same toggle again **hides** the popup — its process keeps
+  running, its screen is preserved, and the toggle brings it back.
+- The popup closes for real when its process exits, or with `alt` `q`
+  while it is open.
+- One popup exists per session; both toggles re-show it once summoned.
+- A hidden AI popup still shows its robot status marker on the right of
+  the status line, so a waiting agent is never invisible.
+- `katu agents` lists popup agents with the location `session:popup`, and
+  the picker jump summons them.
 
 ## Keybindings
 
@@ -50,8 +66,9 @@ Two kinds of bindings exist:
 | `alt` `n` | New window | `window_new` |
 | `alt` `1`–`9` | Jump to window by tab number | — (fixed) |
 | `alt` `y` | Enter scrollback view | `scrollback` |
+| `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `prefix` `d` | Detach; the session keeps running | `detach` |
-| `prefix` `a` | New window running the AI command | `agent_window` |
+| `prefix` `a` | Toggle the AI popup | `agent_popup` |
 | `prefix` `n` / `p` | Next / previous window | `window_next` / `window_prev` |
 | `prefix` `o` | Focus the next pane | `pane_focus_next` |
 | `prefix` `=` / `-` | Grow / shrink the pane in its split | `pane_grow` / `pane_shrink` |
@@ -125,7 +142,8 @@ pane_close = "alt + q"
 pane_grow = "prefix + ="
 pane_shrink = "prefix + -"
 scrollback = "alt + y"
-agent_window = "prefix + a"
+popup = "alt + p"
+agent_popup = "prefix + a"
 ```
 
 The server reads the config at startup, so apply changes with

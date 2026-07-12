@@ -114,12 +114,16 @@ pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
     }
 }
 
-/// Launches an AI agent (PRD §4.3): inside a session, a new window
-/// running the configured AI command; outside, a dedicated `ai-<dir>`
-/// session for the current directory.
-pub fn ai() -> Result<()> {
+/// Launches an AI agent (PRD §4.3): inside a session, a floating popup
+/// (or a window with `--window`) running the configured AI command;
+/// outside, a dedicated `ai-<dir>` session for the current directory.
+pub fn ai(window: bool) -> Result<()> {
     if std::env::var_os(ENV_SESSION).is_some() {
-        return command(SessionCommand::NewAgentWindow);
+        return command(if window {
+            SessionCommand::NewAgentWindow
+        } else {
+            SessionCommand::ToggleAgentPopup
+        });
     }
     let dir = std::env::current_dir().unwrap_or_default();
     let base: String = dir
@@ -234,16 +238,19 @@ pub fn agents(pick: bool) -> Result<()> {
             };
             let age = timefmt::humanize_secs(now_ms.saturating_sub(agent.started_at_ms) / 1000);
             let cwd = tilde(&agent.cwd);
+            // Window 0 is the session's floating popup.
+            let location = if pane.window == 0 {
+                format!("{}:popup", pane.session)
+            } else {
+                format!("{}:{}.{}", pane.session, pane.window, pane.pane)
+            };
             format!(
-                "{}\t{}\t{}\t{color}{marker}\x1b[0m {:8} {:16} {age:>4}  {}:{}.{}  {cwd}",
+                "{}\t{}\t{}\t{color}{marker}\x1b[0m {:8} {:16} {age:>4}  {location}  {cwd}",
                 pane.session,
                 pane.window,
                 pane.pane,
                 status.label(),
                 agent.name,
-                pane.session,
-                pane.window,
-                pane.pane,
             )
         })
         .collect();
