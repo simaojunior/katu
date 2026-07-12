@@ -91,6 +91,8 @@ pub struct Bindings {
     pub popup: String,
     /// Toggle the floating AI popup (`[ai] command`).
     pub agent_popup: String,
+    /// Open the agent picker popup (`katu agents --pick`).
+    pub agent_picker: String,
 }
 
 impl Default for Bindings {
@@ -121,7 +123,8 @@ impl Default for Bindings {
             pane_shrink: "prefix + -".into(),
             scrollback: "alt + y".into(),
             popup: "alt + p".into(),
-            agent_popup: "prefix + a".into(),
+            agent_popup: "alt + a".into(),
+            agent_picker: "alt + u".into(),
         }
     }
 }

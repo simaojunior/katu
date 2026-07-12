@@ -32,8 +32,10 @@ A popup is a floating pane drawn over the current window, tmux
 receives all input.
 
 - `alt` `p` summons a **scratch shell** popup.
-- `prefix` `a` (or `katu ai`) summons the **AI popup** running
+- `alt` `a` (or `katu ai`) summons the **AI popup** running
   `[ai] command`.
+- `alt` `u` opens the **agent picker** (`katu agents --pick` with fzf)
+  in a popup; choosing an agent jumps to its pane and closes the popup.
 - Pressing the same toggle again **hides** the popup — its process keeps
   running, its screen is preserved, and the toggle brings it back.
 - The popup closes for real when its process exits, or with `alt` `q`
@@ -67,8 +69,9 @@ Two kinds of bindings exist:
 | `alt` `1`–`9` | Jump to window by tab number | — (fixed) |
 | `alt` `y` | Enter scrollback view | `scrollback` |
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
+| `alt` `a` | Toggle the AI popup | `agent_popup` |
+| `alt` `u` | Open the agent picker popup | `agent_picker` |
 | `prefix` `d` | Detach; the session keeps running | `detach` |
-| `prefix` `a` | Toggle the AI popup | `agent_popup` |
 | `prefix` `n` / `p` | Next / previous window | `window_next` / `window_prev` |
 | `prefix` `o` | Focus the next pane | `pane_focus_next` |
 | `prefix` `=` / `-` | Grow / shrink the pane in its split | `pane_grow` / `pane_shrink` |
@@ -143,7 +146,8 @@ pane_grow = "prefix + ="
 pane_shrink = "prefix + -"
 scrollback = "alt + y"
 popup = "alt + p"
-agent_popup = "prefix + a"
+agent_popup = "alt + a"
+agent_picker = "alt + u"
 ```
 
 The server reads the config at startup, so apply changes with

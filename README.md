@@ -39,7 +39,8 @@ Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 | `alt` `1`–`9` | Jump to window by tab number           |
 | `alt` `y`    | Scrollback view (see below)             |
 | `alt` `p`    | Toggle the scratch-shell popup          |
-| `prefix` `a` | Toggle the AI popup                     |
+| `alt` `a`    | Toggle the AI popup                     |
+| `alt` `u`    | Agent picker popup (fzf, jumps on enter) |
 | `prefix` `d` | Detach (session keeps running)          |
 | `prefix` `n` / `p` | Next / previous window            |
 | `prefix` `o` | Focus next pane                         |
@@ -94,7 +95,7 @@ katu agents          # list agents inside katu: status, name, age, location
 katu agents --pick   # fzf picker; enter jumps to the agent's pane
 ```
 
-`prefix` `a` toggles the AI popup: a floating pane over your work, tmux `display-popup` style. Hiding it keeps the agent running; `alt` `p` gives you the same as a scratch shell. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
+`alt` `a` toggles the AI popup: a floating pane over your work, tmux `display-popup` style. Hiding it keeps the agent running. `alt` `u` opens the agent picker in a popup, and `alt` `p` gives you a scratch-shell popup. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
 
 ## Configuration
 

@@ -186,6 +186,7 @@ pub fn agents(pick: bool) -> Result<()> {
     let discovered = crate::agents::discover(&ai_binary);
     if discovered.is_empty() {
         println!("No AI agents running.");
+        pause_if_picking(pick);
         return Ok(());
     }
     let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
@@ -218,6 +219,7 @@ pub fn agents(pick: bool) -> Result<()> {
         .collect();
     if rows.is_empty() {
         println!("No AI agents running inside katu sessions.");
+        pause_if_picking(pick);
         return Ok(());
     }
     // Most urgent first: waiting, then busy, then idle.
@@ -309,9 +311,20 @@ fn pick_and_jump(lines: &[String]) -> Result<()> {
             println!(
                 "Agent is in session '{session}'; detach (prefix+d), then `katu join {session}`."
             );
+            // Give the message time to be read when running in the
+            // picker popup, which closes as soon as we exit.
+            std::thread::sleep(Duration::from_millis(2500));
             Ok(())
         }
         Err(_) => join(Some(session.to_string())),
+    }
+}
+
+/// In the picker popup, the process exit closes the popup instantly;
+/// linger so the message is readable.
+fn pause_if_picking(pick: bool) {
+    if pick {
+        std::thread::sleep(Duration::from_millis(1500));
     }
 }
 

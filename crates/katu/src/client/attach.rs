@@ -54,7 +54,8 @@ impl KeyMap {
             bind(&bindings.pane_shrink, Prefixed(b'-'), Cmd::ResizeShrink);
             bind(&bindings.scrollback, Alt(b'y'), Cmd::ScrollbackEnter);
             bind(&bindings.popup, Alt(b'p'), Cmd::TogglePopup);
-            bind(&bindings.agent_popup, Prefixed(b'a'), Cmd::ToggleAgentPopup);
+            bind(&bindings.agent_popup, Alt(b'a'), Cmd::ToggleAgentPopup);
+            bind(&bindings.agent_picker, Alt(b'u'), Cmd::ToggleAgentPicker);
             for (binding, fallback, direction) in [
                 (&bindings.pane_focus_left, b'h', Direction::Left),
                 (&bindings.pane_focus_down, b'j', Direction::Down),
@@ -400,6 +401,15 @@ mod tests {
         assert_eq!(
             keymap.alt_command(b'y'),
             Some(SessionCommand::ScrollbackEnter)
+        );
+        assert_eq!(keymap.alt_command(b'p'), Some(SessionCommand::TogglePopup));
+        assert_eq!(
+            keymap.alt_command(b'a'),
+            Some(SessionCommand::ToggleAgentPopup)
+        );
+        assert_eq!(
+            keymap.alt_command(b'u'),
+            Some(SessionCommand::ToggleAgentPicker)
         );
         assert_eq!(
             keymap.alt_command(b'h'),

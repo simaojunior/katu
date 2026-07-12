@@ -248,8 +248,24 @@ struct Window {
 struct Popup {
     pane: PaneId,
     visible: bool,
-    /// Whether it runs the AI command (affects the frame label).
-    agent: bool,
+    kind: PopupKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PopupKind {
+    Shell,
+    Agent,
+    Picker,
+}
+
+impl PopupKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Agent => "ai",
+            Self::Picker => "agents",
+        }
+    }
 }
 
 struct Pane {
@@ -526,10 +542,13 @@ impl SessionActor {
             self.exit_scrollback(plan);
         }
         // A visible popup owns the screen: the toggles hide it, alt+q
-        // kills it, and everything else is ignored until it goes away.
+        // kills it, a picker jump dismisses it, and everything else is
+        // ignored until it goes away.
         if self.popup.as_ref().is_some_and(|popup| popup.visible) {
             match command {
-                SessionCommand::TogglePopup | SessionCommand::ToggleAgentPopup => {
+                SessionCommand::TogglePopup
+                | SessionCommand::ToggleAgentPopup
+                | SessionCommand::ToggleAgentPicker => {
                     if let Some(popup) = &mut self.popup {
                         popup.visible = false;
                     }
@@ -540,6 +559,14 @@ impl SessionActor {
                     if let Some(pane) = pane.and_then(|id| self.panes.get_mut(&id)) {
                         let _ = pane.killer.kill();
                     }
+                }
+                // A jump (from the agent picker) hides the popup and lands
+                // on the target pane.
+                SessionCommand::FocusPane { window, .. } if window > 0 => {
+                    if let Some(popup) = &mut self.popup {
+                        popup.visible = false;
+                    }
+                    self.command(command, plan);
                 }
                 _ => {}
             }
@@ -553,8 +580,9 @@ impl SessionActor {
                 let program = self.ai_command.clone();
                 self.open_window(Some(program), plan);
             }
-            SessionCommand::TogglePopup => self.summon_popup(false, plan),
-            SessionCommand::ToggleAgentPopup => self.summon_popup(true, plan),
+            SessionCommand::TogglePopup => self.summon_popup(PopupKind::Shell, plan),
+            SessionCommand::ToggleAgentPopup => self.summon_popup(PopupKind::Agent, plan),
+            SessionCommand::ToggleAgentPicker => self.summon_popup(PopupKind::Picker, plan),
             SessionCommand::NextWindow => {
                 if self.windows.len() > 1 {
                     self.active_window = (self.active_window + 1) % self.windows.len();
@@ -611,9 +639,10 @@ impl SessionActor {
             SessionCommand::FocusDirection { direction } => self.focus_direction(direction, plan),
             SessionCommand::FocusPane { window, pane } => {
                 // Window 0 addresses the popup (see SessionMsg::Panes).
+                // The kind is irrelevant here: the popup already exists.
                 if window == 0 {
                     if self.popup.is_some() {
-                        self.summon_popup(false, plan);
+                        self.summon_popup(PopupKind::Shell, plan);
                     }
                     return;
                 }
@@ -660,8 +689,9 @@ impl SessionActor {
     }
 
     /// Shows the popup, summoning it (spawning its process) on first use.
-    /// The caller has already handled the hide direction.
-    fn summon_popup(&mut self, agent: bool, plan: &mut RenderPlan) {
+    /// The caller has already handled the hide direction. One popup exists
+    /// per session; once summoned, every toggle re-shows the same one.
+    fn summon_popup(&mut self, kind: PopupKind, plan: &mut RenderPlan) {
         if let Some(popup) = &mut self.popup {
             popup.visible = true;
             plan.full = true;
@@ -669,13 +699,22 @@ impl SessionActor {
         }
         let cwd = self.pane_cwd(self.windows[self.active_window].active);
         let rect = self.popup_content_rect();
-        let program = agent.then(|| self.ai_command.clone());
+        let program = match kind {
+            PopupKind::Shell => None,
+            PopupKind::Agent => Some(self.ai_command.clone()),
+            // The picker exits after a choice, closing the popup with it.
+            PopupKind::Picker => Some(
+                std::env::current_exe()
+                    .map(|exe| format!("{} agents --pick", exe.display()))
+                    .unwrap_or_else(|_| "katu agents --pick".to_string()),
+            ),
+        };
         match self.spawn_pane(rect, &cwd, program.as_deref()) {
             Ok(pane) => {
                 self.popup = Some(Popup {
                     pane,
                     visible: true,
-                    agent,
+                    kind,
                 });
                 plan.full = true;
             }
@@ -1132,8 +1171,7 @@ impl SessionActor {
         if !popup.visible {
             return;
         }
-        let label = if popup.agent { "ai" } else { "shell" };
-        render::draw_popup_frame(buf, self.popup_rect(), label);
+        render::draw_popup_frame(buf, self.popup_rect(), popup.kind.label());
         if let Some(pane) = self.panes.get(&popup.pane) {
             render::draw_pane(buf, pane.parser.screen(), self.popup_content_rect());
         }

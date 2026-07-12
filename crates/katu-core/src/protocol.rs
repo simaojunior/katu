@@ -102,6 +102,9 @@ pub enum SessionCommand {
     TogglePopup,
     /// Summon or hide the floating AI popup running `[ai] command`.
     ToggleAgentPopup,
+    /// Summon the agent picker popup (`katu agents --pick` in a floating
+    /// pane); it closes itself after a choice is made.
+    ToggleAgentPicker,
     /// Focus a specific window and pane (both 1-based), e.g. when jumping
     /// to an AI agent from the picker.
     FocusPane {
