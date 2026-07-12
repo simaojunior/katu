@@ -4,7 +4,7 @@ A minimalist terminal multiplexer with first-class AI context.
 
 Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `list`, `stop`. Sessions survive disconnects. Each session exposes its own AI context file through `KATU_AI_CONTEXT`, so your AI assistant switches context when you switch sessions — without Katu ever talking to an AI API itself.
 
-> **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, and AI context injection work. See [PRD.md](PRD.md) for the full product vision.
+> **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, and AI agent management work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
 
 ## Quick start
 
@@ -163,6 +163,7 @@ The workspace has two crates:
 ## Roadmap
 
 - v0.4 — copy mode (select and yank from scrollback), mouse support
+- v0.5 — floating popup windows (`katu ai` as an overlay, tmux `display-popup` style)
 - Later — remote session sharing, cloud sync (PRD §6)
 
 ## License

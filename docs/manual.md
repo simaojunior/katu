@@ -1,0 +1,219 @@
+# Katu Manual
+
+Complete reference for katu's commands, keybindings, and configuration.
+
+## Commands
+
+Running `katu` with no command attaches to the most recently used session,
+creating `main` if none exists.
+
+| Command | What it does |
+| --- | --- |
+| `katu` | Attach to the last session, or create `main` |
+| `katu start [NAME]` | Create a session and attach (`--detached` to create in the background) |
+| `katu join [NAME]` | Attach to an existing session (alias: `attach`) |
+| `katu list` | List sessions with activity and AI context state (alias: `ls`) |
+| `katu stop [NAME]` | Kill one session (name optional when only one runs) |
+| `katu stop --all` | Kill the server and every session |
+| `katu split` | Split the current pane side by side (`--horizontal` for stacked) |
+| `katu window new` | Open a new window in the current session |
+| `katu ai` | Launch the AI command: a new window inside a session, or a dedicated `ai-<dir>` session outside |
+| `katu agents` | List AI agents running inside katu, most urgent first |
+| `katu agents --pick` | Choose an agent with fzf and jump to its pane |
+| `katu capture [--pane N]` | Print a pane's visible contents, e.g. `katu capture \| claude "explain this"` |
+
+`split`, `window new`, `ai` (inside form), and `capture` (without
+`--session`) act on the session you are attached to via `$KATU_SESSION`.
+
+> `katu ai` opens a regular window or session, not a floating popup;
+> popup windows are on the roadmap.
+
+## Keybindings
+
+Two kinds of bindings exist:
+
+- **Alt chords** — press Alt and the key together, wezterm-style.
+  Case matters: `alt + H` means Alt+Shift+h.
+- **Prefix bindings** — press the prefix (`ctrl+space`), release, then the key.
+
+### Defaults
+
+| Keys | Action | Config key |
+| --- | --- | --- |
+| `alt` `\` | Split pane side by side | `split_vertical` |
+| `alt` `-` | Split pane stacked | `split_horizontal` |
+| `alt` `h` `j` `k` `l` | Focus the pane left/down/up/right | `pane_focus_*` |
+| `alt` `H` `J` `K` `L` | Move the nearest divider left/down/up/right | `pane_resize_*` |
+| `alt` `z` | Zoom the pane to the full window (toggle) | `pane_zoom` |
+| `alt` `q` | Close the pane (kills its shell) | `pane_close` |
+| `alt` `Q` | Close the window and all its panes | `window_close` |
+| `alt` `n` | New window | `window_new` |
+| `alt` `1`–`9` | Jump to window by tab number | — (fixed) |
+| `alt` `y` | Enter scrollback view | `scrollback` |
+| `prefix` `d` | Detach; the session keeps running | `detach` |
+| `prefix` `a` | New window running the AI command | `agent_window` |
+| `prefix` `n` / `p` | Next / previous window | `window_next` / `window_prev` |
+| `prefix` `o` | Focus the next pane | `pane_focus_next` |
+| `prefix` `=` / `-` | Grow / shrink the pane in its split | `pane_grow` / `pane_shrink` |
+| `prefix` `1`–`9` | Jump to window by tab number | — (fixed) |
+
+### Scrollback view
+
+`alt` `y` opens the active pane's history (1000 lines) with a `[scroll n]`
+badge. While it is open, katu handles these keys instead of the shell:
+
+| Keys | Action |
+| --- | --- |
+| `↑` / `k` | One line up |
+| `↓` / `j` | One line down |
+| `PgUp` / `PgDn` | One page up / down |
+| `g` | Jump to the oldest line |
+| `q`, `Esc`, `G`, or scrolling past the bottom | Return to live view |
+
+Any workspace command (split, window switch, …) also leaves scrollback view.
+
+### Rebinding
+
+Every action takes either form: `"alt + <key>"` or `"prefix + <key>"`.
+
+```toml
+[bindings]
+pane_zoom = "prefix + f"    # move zoom off Alt
+split_vertical = "alt + v"  # or onto a different chord
+```
+
+Limits: one printable key per binding; `alt + [`, `alt + ]`, and `alt + O`
+cannot be bound because terminals use those byte pairs for arrow keys and
+escape sequences. The prefix itself takes `ctrl+<letter>` or `ctrl+space`.
+
+## Configuration
+
+Katu reads `~/.config/katu/katu.toml`. Every key is optional; the file may
+be missing entirely. `$KATU_CONFIG` overrides the path.
+
+The full file with every default:
+
+```toml
+[ui]
+theme = "shugyo"        # shugyo (icons + truecolor) | minimal
+status_bar = "auto"     # auto | visible | hidden
+
+[ai]
+context_directory = "~/.katu/ai-contexts/"
+command = "claude"      # launched by `katu ai` and prefix + a
+
+[bindings]
+prefix = "ctrl+space"
+detach = "prefix + d"
+split_vertical = "alt + \\"
+split_horizontal = "alt + -"
+window_new = "alt + n"
+window_next = "prefix + n"
+window_prev = "prefix + p"
+window_close = "alt + Q"
+pane_focus_left = "alt + h"
+pane_focus_down = "alt + j"
+pane_focus_up = "alt + k"
+pane_focus_right = "alt + l"
+pane_focus_next = "prefix + o"
+pane_resize_left = "alt + H"
+pane_resize_down = "alt + J"
+pane_resize_up = "alt + K"
+pane_resize_right = "alt + L"
+pane_zoom = "alt + z"
+pane_close = "alt + q"
+pane_grow = "prefix + ="
+pane_shrink = "prefix + -"
+scrollback = "alt + y"
+agent_window = "prefix + a"
+```
+
+The server reads the config at startup, so apply changes with
+`katu stop --all` and a fresh `katu`.
+
+### [ui] theme
+
+- `shugyo` (default) — a wezterm-style bar in the IBM Carbon dark palette:
+  window tabs with a per-process Nerd Font icon and the pane's directory
+  on the left; date, ticking clock, battery, and session name on the
+  right. Needs a Nerd Font and a truecolor terminal.
+- `minimal` — a plain reverse-video bar that works on any terminal.
+
+### [ui] status_bar
+
+- `auto` (default) — hidden with one window, shown from the second on.
+- `visible` — always shown.
+- `hidden` — never shown.
+
+### [ai]
+
+- `context_directory` — where per-session context files live. Each session
+  exposes its file to every pane as `$KATU_AI_CONTEXT`; external AI CLIs
+  read and write it. Files are created with mode 600.
+- `command` — what `katu ai` and `prefix + a` launch. Arguments are
+  allowed: `command = "claude --continue"`.
+
+## Status line anatomy (shugyo)
+
+```
+  1  tab.lua ▕  2  katu 󰚩 ▕            Sat 14:32:07   󰂀 76%  󰍹 backend-api
+  │  │  │           │
+  │  │  │           └─ AI agent marker: yellow = waiting for you,
+  │  │  │              red = busy, green = idle
+  │  │  └─ working directory of the window's active pane
+  │  └─ foreground process icon (nvim, cargo, docker, …)
+  └─ window tab number (bright = active, `Z` appears when zoomed)
+```
+
+The right side shows the date and clock (updates every second), battery
+(omitted on machines without one), and the session name.
+
+## AI integration
+
+- `$KATU_SESSION` — the session name, set in every pane.
+- `$KATU_AI_CONTEXT` — the session's private context file, set in every
+  pane. Switching sessions switches the file, so assistants never leak
+  context between projects.
+- `katu capture | <ai> "…"` — pipe a pane's screen to any CLI.
+- `katu agents` needs the AI CLI to support `agents --json`
+  (Claude Code ≥ 2.1.139); `--pick` also needs `fzf`.
+- The status line's agent markers refresh every 5 seconds.
+
+## Environment variables
+
+| Variable | Direction | Meaning |
+| --- | --- | --- |
+| `KATU_CONFIG` | read | Config file path override |
+| `KATU_LOG` | read | Server log filter (`error`, `info`, `debug`, `trace`) |
+| `KATU_SESSION` | set | Session name, inside every pane |
+| `KATU_AI_CONTEXT` | set | Session's AI context file, inside every pane |
+
+Panes get `TERM=screen-256color`, matching what katu's grid emulates.
+
+## Files
+
+Everything katu writes is restricted to your user (dirs 700, files 600).
+
+| Path | Purpose |
+| --- | --- |
+| `$XDG_RUNTIME_DIR/katu/katu.sock` | Client↔server socket |
+| `~/.katu/server.log` | Server log |
+| `~/.katu/ai-contexts/<session>.json` | Per-session AI context |
+| `~/.config/katu/katu.toml` | Configuration |
+
+## Troubleshooting
+
+- **`ctrl+space` does nothing** — your desktop environment or input
+  method probably grabs it (common on GNOME). Rebind: `prefix = "ctrl+a"`.
+- **Icons render as boxes** — the terminal font is not a Nerd Font. Use
+  one, or set `theme = "minimal"`.
+- **Alt chords type letters instead** — the terminal must send Alt as an
+  ESC prefix (ghostty, wezterm, kitty, alacritty, and foot all do by
+  default; in some terminals it is an option called "Alt sends Escape").
+- **Changes don't apply after upgrading or editing config** — the daemon
+  keeps running with the old code and config: `katu stop --all`, then
+  start again.
+- **A full-screen app looks garbled** — press `ctrl+l` in that pane to
+  repaint; please report what caused it.
+- **Where are errors logged?** — `~/.katu/server.log`; run with
+  `KATU_LOG=debug` for detail.
