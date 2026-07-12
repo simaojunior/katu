@@ -56,6 +56,8 @@ pub struct WindowTab {
     pub cwd: String,
     pub active: bool,
     pub zoomed: bool,
+    /// Most urgent AI agent hosted by any pane of the window.
+    pub agent: Option<crate::agents::AgentStatus>,
 }
 
 /// One colored fragment of the status line.
@@ -197,6 +199,16 @@ pub fn draw(buf: &mut Vec<u8>, row: u16, cols: u16, session: &str, tabs: &[Windo
         if tab.active && tab.zoomed {
             left.push(Segment::new(carbon::SAPPHIRE, true, " Z"));
         }
+        // AI agent marker: the robot glyph colored by how much attention
+        // the agent needs (waiting for input pops the most).
+        if let Some(agent) = tab.agent {
+            let color = match agent {
+                crate::agents::AgentStatus::Waiting => carbon::YELLOW,
+                crate::agents::AgentStatus::Busy => carbon::RED,
+                crate::agents::AgentStatus::Idle => carbon::GREEN,
+            };
+            left.push(Segment::new(color, true, " \u{f06a9}"));
+        }
         left.push(Segment::new(carbon::SURFACE1, false, " ▕"));
     }
 
@@ -267,7 +279,19 @@ mod tests {
             cwd: cwd.into(),
             active,
             zoomed: false,
+            agent: None,
         }
+    }
+
+    #[test]
+    fn waiting_agent_marker_is_yellow_and_bold() {
+        let mut buf = Vec::new();
+        let mut with_agent = tab("claude", "katu", true);
+        with_agent.agent = Some(crate::agents::AgentStatus::Waiting);
+        draw(&mut buf, 29, 120, "s", &[with_agent]);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains('\u{f06a9}'), "robot glyph: {out:?}");
+        assert!(out.contains("38;2;171;134;0"), "yellow fg: {out:?}");
     }
 
     #[test]

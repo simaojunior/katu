@@ -42,6 +42,15 @@ pub enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Launch an AI agent: a new window inside a session, or a dedicated
+    /// `ai-<dir>` session for the current directory
+    Ai,
+    /// List AI agents running inside katu sessions
+    Agents {
+        /// Pick an agent with fzf and jump to it
+        #[arg(long)]
+        pick: bool,
+    },
     /// Print a pane's scrollback, e.g. `katu capture | claude "explain this error"`
     Capture {
         /// Pane to capture (only pane 1 exists until splits land)
@@ -84,6 +93,8 @@ pub fn run() -> Result<()> {
         Some(Command::Join { name }) => client::join(name),
         Some(Command::List) => client::list(),
         Some(Command::Stop { name, all }) => client::stop(name, all),
+        Some(Command::Ai) => client::ai(),
+        Some(Command::Agents { pick }) => client::agents(pick),
         Some(Command::Capture { pane, session }) => client::capture(session, pane),
         Some(Command::Split { horizontal, .. }) => client::command(if horizontal {
             SessionCommand::SplitHorizontal

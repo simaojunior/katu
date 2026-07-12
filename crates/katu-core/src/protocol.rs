@@ -22,6 +22,10 @@ pub enum Request {
         cols: u16,
         rows: u16,
         detached: bool,
+        /// Run the configured AI command in the first window instead of
+        /// the shell (`katu ai`).
+        #[serde(default)]
+        agent: bool,
     },
     /// Attach to an existing session; `None` picks the most recently used
     /// session or creates the default one (PRD §4.2).
@@ -48,6 +52,9 @@ pub enum Request {
         name: String,
         command: SessionCommand,
     },
+    /// List every pane across all sessions with its shell pid, so external
+    /// processes (AI agents) can be mapped to the pane hosting them.
+    Panes,
 }
 
 /// Workspace commands, sent either as a [`Request::Command`] from the CLI
@@ -88,6 +95,14 @@ pub enum SessionCommand {
     ClosePane,
     /// Kill every pane in the active window.
     CloseWindow,
+    /// Open a new window running the configured AI command (PRD §4.3).
+    NewAgentWindow,
+    /// Focus a specific window and pane (both 1-based), e.g. when jumping
+    /// to an AI agent from the picker.
+    FocusPane {
+        window: u32,
+        pane: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +134,20 @@ pub enum Response {
         name: String,
         created: bool,
     },
+    Panes {
+        panes: Vec<PaneRef>,
+    },
+}
+
+/// One pane's address and shell pid, for mapping external processes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneRef {
+    pub session: String,
+    /// 1-based window tab number.
+    pub window: u32,
+    /// 1-based pane number in layout order.
+    pub pane: u32,
+    pub pid: Option<u32>,
 }
 
 /// Client → server stream frames used while attached.

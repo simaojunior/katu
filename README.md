@@ -81,6 +81,19 @@ External AI CLIs read and write that file; switching sessions switches the file.
 katu capture | claude "explain this database lock error"
 ```
 
+### AI agents
+
+Katu manages parallel AI agents natively (inspired by [tmux-claude-session-manager](https://github.com/craftzdog/tmux-claude-session-manager)):
+
+```sh
+katu ai              # launch the AI command: a new window inside a session,
+                     # or a dedicated ai-<dir> session for the current directory
+katu agents          # list agents inside katu: status, name, age, location
+katu agents --pick   # fzf picker; enter jumps to the agent's pane
+```
+
+`prefix` `a` opens an agent window from inside a session. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
+
 ## Configuration
 
 Optional TOML file at `~/.config/katu/katu.toml`:
@@ -92,6 +105,7 @@ status_bar = "auto"      # auto | visible | hidden
 
 [ai]
 context_directory = "~/.katu/ai-contexts/"
+command = "claude"             # launched by `katu ai` and prefix + a
 
 [bindings]
 prefix = "ctrl+space"
@@ -116,7 +130,10 @@ pane_close = "alt + q"
 pane_grow = "prefix + ="
 pane_shrink = "prefix + -"
 scrollback = "alt + y"
+agent_window = "prefix + a"
 ```
+
+`$KATU_CONFIG` overrides the config file path.
 
 ## Architecture
 

@@ -71,6 +71,10 @@ pub enum SessionMsg {
         pane: u32,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    /// Every pane as (window, pane, shell pid), both indices 1-based.
+    Panes {
+        reply: oneshot::Sender<Vec<(u32, u32, Option<u32>)>>,
+    },
     Kill,
 }
 
@@ -128,6 +132,15 @@ impl SessionHandle {
             .map_err(|_| "session has already ended".to_string())?
     }
 
+    /// Every pane as (window, pane, shell pid), both indices 1-based.
+    pub async fn panes(&self) -> Vec<(u32, u32, Option<u32>)> {
+        let (reply, rx) = oneshot::channel();
+        if self.msg_tx.send(SessionMsg::Panes { reply }).is_err() {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
     pub fn client_attached(&self) {
         self.shared.attached_clients.fetch_add(1, Ordering::SeqCst);
         self.touch();
@@ -173,6 +186,8 @@ pub fn spawn(
     ai_context_dir: &Path,
     status_bar: StatusBar,
     theme: StatusTheme,
+    ai_command: String,
+    agent_first: bool,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
 ) -> Result<SessionHandle> {
     let ai_context_path = ai_context_dir.join(format!("{name}.json"));
@@ -196,6 +211,7 @@ pub fn spawn(
         status_bar,
         theme,
         shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()),
+        ai_command,
         default_cwd: cwd.to_string(),
         size: clamp_size(cols, rows),
         windows: Vec::new(),
@@ -208,7 +224,8 @@ pub fn spawn(
         exit_tx,
     };
     let area = actor.pane_area();
-    let first = actor.spawn_pane(area, cwd)?;
+    let program = agent_first.then(|| actor.ai_command.clone());
+    let first = actor.spawn_pane(area, cwd, program.as_deref())?;
     actor.windows.push(Window {
         root: Node::Leaf(first),
         active: first,
@@ -329,6 +346,8 @@ struct SessionActor {
     status_bar: StatusBar,
     theme: StatusTheme,
     shell: String,
+    /// Command launched by agent windows (`[ai] command`).
+    ai_command: String,
     default_cwd: String,
     /// Rendered screen size (cols, rows); the most recent attach or
     /// resize wins.
@@ -456,6 +475,19 @@ impl SessionActor {
             SessionMsg::Capture { pane, reply } => {
                 let _ = reply.send(self.capture(pane));
             }
+            SessionMsg::Panes { reply } => {
+                let mut panes = Vec::new();
+                for (wi, window) in self.windows.iter().enumerate() {
+                    for (pi, id) in layout::leaves(&window.root).iter().enumerate() {
+                        panes.push((
+                            wi as u32 + 1,
+                            pi as u32 + 1,
+                            self.panes.get(id).and_then(|pane| pane.pid),
+                        ));
+                    }
+                }
+                let _ = reply.send(panes);
+            }
             SessionMsg::Kill => {
                 for pane in self.panes.values_mut() {
                     let _ = pane.killer.kill();
@@ -473,25 +505,10 @@ impl SessionActor {
         match command {
             SessionCommand::SplitVertical => self.split(SplitDir::Vertical, plan),
             SessionCommand::SplitHorizontal => self.split(SplitDir::Horizontal, plan),
-            SessionCommand::NewWindow => {
-                let cwd = self.pane_cwd(self.windows[self.active_window].active);
-                let area = self.pane_area();
-                match self.spawn_pane(area, &cwd) {
-                    Ok(id) => {
-                        self.windows.push(Window {
-                            root: Node::Leaf(id),
-                            active: id,
-                            zoomed: false,
-                        });
-                        self.active_window = self.windows.len() - 1;
-                        self.sync_window_count();
-                        // Opening window 2 can reveal the status line, which
-                        // shrinks every pane by a row.
-                        self.relayout();
-                        plan.full = true;
-                    }
-                    Err(err) => warn!(%err, "failed to open window"),
-                }
+            SessionCommand::NewWindow => self.open_window(None, plan),
+            SessionCommand::NewAgentWindow => {
+                let program = self.ai_command.clone();
+                self.open_window(Some(program), plan);
             }
             SessionCommand::NextWindow => {
                 if self.windows.len() > 1 {
@@ -547,6 +564,18 @@ impl SessionActor {
                 }
             }
             SessionCommand::FocusDirection { direction } => self.focus_direction(direction, plan),
+            SessionCommand::FocusPane { window, pane } => {
+                let widx = window.saturating_sub(1) as usize;
+                if widx < self.windows.len() {
+                    self.active_window = widx;
+                    let target = &mut self.windows[widx];
+                    let leaves = layout::leaves(&target.root);
+                    if let Some(&id) = leaves.get(pane.saturating_sub(1) as usize) {
+                        target.active = id;
+                    }
+                    plan.full = true;
+                }
+            }
             SessionCommand::ResizeDivider { direction } => {
                 let (dir, delta) = match direction {
                     Direction::Left => (SplitDir::Vertical, -layout::RESIZE_STEP),
@@ -575,6 +604,29 @@ impl SessionActor {
                     }
                 }
             }
+        }
+    }
+
+    /// Opens a new window running `program` (or the shell) in the working
+    /// directory of the current pane.
+    fn open_window(&mut self, program: Option<String>, plan: &mut RenderPlan) {
+        let cwd = self.pane_cwd(self.windows[self.active_window].active);
+        let area = self.pane_area();
+        match self.spawn_pane(area, &cwd, program.as_deref()) {
+            Ok(id) => {
+                self.windows.push(Window {
+                    root: Node::Leaf(id),
+                    active: id,
+                    zoomed: false,
+                });
+                self.active_window = self.windows.len() - 1;
+                self.sync_window_count();
+                // Opening window 2 can reveal the status line, which
+                // shrinks every pane by a row.
+                self.relayout();
+                plan.full = true;
+            }
+            Err(err) => warn!(%err, "failed to open window"),
         }
     }
 
@@ -688,7 +740,7 @@ impl SessionActor {
             return;
         }
         let cwd = self.pane_cwd(target);
-        match self.spawn_pane(rect, &cwd) {
+        match self.spawn_pane(rect, &cwd, None) {
             Ok(new_pane) => {
                 let window = &mut self.windows[self.active_window];
                 layout::split_leaf(&mut window.root, target, dir, new_pane);
@@ -749,7 +801,9 @@ impl SessionActor {
         }
     }
 
-    fn spawn_pane(&mut self, rect: Rect, cwd: &str) -> Result<PaneId> {
+    /// Spawns a pane running `program` (whitespace-split command line) or
+    /// the user's shell.
+    fn spawn_pane(&mut self, rect: Rect, cwd: &str, program: Option<&str>) -> Result<PaneId> {
         let id = self.next_pane_id;
         self.next_pane_id += 1;
 
@@ -763,7 +817,13 @@ impl SessionActor {
             })
             .context("failed to open pty")?;
 
-        let mut cmd = CommandBuilder::new(&self.shell);
+        let mut parts = program
+            .unwrap_or(&self.shell)
+            .split_whitespace()
+            .map(str::to_string);
+        let executable = parts.next().unwrap_or_else(|| self.shell.clone());
+        let mut cmd = CommandBuilder::new(&executable);
+        cmd.args(parts);
         if Path::new(cwd).is_dir() {
             cmd.cwd(cwd);
         }
@@ -776,7 +836,7 @@ impl SessionActor {
         let mut child = pair
             .slave
             .spawn_command(cmd)
-            .with_context(|| format!("failed to spawn {}", self.shell))?;
+            .with_context(|| format!("failed to spawn {executable}"))?;
         drop(pair.slave);
 
         let mut pty_reader = pair
@@ -988,11 +1048,18 @@ impl SessionActor {
                     .and_then(|p| p.master.process_group_leader())
                     .map(|pid| pid as u32)
                     .or_else(|| pane.and_then(|p| p.pid));
+                // The most urgent AI agent hosted by any pane of the window.
+                let agent = layout::leaves(&window.root)
+                    .iter()
+                    .filter_map(|id| self.panes.get(id).and_then(|pane| pane.pid))
+                    .filter_map(crate::agents::pane_agent_status)
+                    .max();
                 status::WindowTab {
                     process: pid.map(process_comm).unwrap_or_default(),
                     cwd: pid.map(cwd_basename).unwrap_or_else(|| "?".to_string()),
                     active: i == self.active_window,
                     zoomed: window.zoomed,
+                    agent,
                 }
             })
             .collect()

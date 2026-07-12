@@ -89,6 +89,8 @@ async fn serve() -> Result<()> {
         exit_tx,
         next_session_id: AtomicU64::new(1),
     });
+    // Feeds the status line's per-window AI agent markers.
+    crate::agents::spawn_watcher(&state.config.ai.command);
     info!(socket = %socket.display(), "katu server listening");
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -178,6 +180,25 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             let response = capture_session(&state, &name, pane).await;
             respond(&mut writer, &response).await
         }
+        Request::Panes => {
+            let handles: Vec<SessionHandle> = {
+                let mut sessions = state.sessions.lock().expect("sessions lock poisoned");
+                purge_dead(&mut sessions);
+                sessions.values().cloned().collect()
+            };
+            let mut panes = Vec::new();
+            for handle in handles {
+                for (window, pane, pid) in handle.panes().await {
+                    panes.push(katu_core::protocol::PaneRef {
+                        session: handle.shared.name.clone(),
+                        window,
+                        pane,
+                        pid,
+                    });
+                }
+            }
+            respond(&mut writer, &Response::Panes { panes }).await
+        }
         Request::Command { name, command } => {
             let handle = lookup(&state, &name);
             let response = match handle {
@@ -199,13 +220,14 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             cols,
             rows,
             detached,
+            agent,
         } => {
             if lookup(&state, &name).is_some() {
                 let message = format!("session '{name}' already exists; use `katu join {name}`");
                 respond(&mut writer, &Response::Error { message }).await?;
                 return Ok(());
             }
-            let handle = match create_session(&state, &name, &cwd, cols, rows) {
+            let handle = match create_session(&state, &name, &cwd, cols, rows, agent) {
                 Ok(handle) => handle,
                 Err(err) => {
                     let message = format!("failed to start session '{name}': {err:#}");
@@ -247,7 +269,7 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
                     return Ok(());
                 }
                 (None, None) => {
-                    match create_session(&state, DEFAULT_SESSION_NAME, &cwd, cols, rows) {
+                    match create_session(&state, DEFAULT_SESSION_NAME, &cwd, cols, rows, false) {
                         Ok(handle) => (handle, true),
                         Err(err) => {
                             let message = format!("failed to create default session: {err:#}");
@@ -287,6 +309,7 @@ fn create_session(
     cwd: &str,
     cols: u16,
     rows: u16,
+    agent: bool,
 ) -> Result<SessionHandle> {
     katu_core::validate_session_name(name)?;
     let id = state.next_session_id.fetch_add(1, Ordering::SeqCst);
@@ -299,6 +322,8 @@ fn create_session(
         &state.config.ai_context_dir(),
         state.config.ui.status_bar,
         status::StatusTheme::from_name(&state.config.ui.theme),
+        state.config.ai.command.clone(),
+        agent,
         state.exit_tx.clone(),
     )?;
     state

@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use katu_core::config::Config;
 use katu_core::protocol::{Request, Response, SessionCommand};
 use katu_core::session::SessionInfo;
 use katu_core::{paths, timefmt, validate_session_name, DEFAULT_SESSION_NAME, ENV_SESSION};
@@ -24,6 +25,7 @@ pub fn start(name: Option<String>, detached: bool) -> Result<()> {
         cols,
         rows,
         detached,
+        agent: false,
     };
     if detached {
         let mut stream = connect_or_spawn()?;
@@ -109,6 +111,207 @@ pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
         }
         Response::Error { message } => bail!(message),
         _ => bail!("unexpected server response"),
+    }
+}
+
+/// Launches an AI agent (PRD §4.3): inside a session, a new window
+/// running the configured AI command; outside, a dedicated `ai-<dir>`
+/// session for the current directory.
+pub fn ai() -> Result<()> {
+    if std::env::var_os(ENV_SESSION).is_some() {
+        return command(SessionCommand::NewAgentWindow);
+    }
+    let dir = std::env::current_dir().unwrap_or_default();
+    let base: String = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(56)
+        .collect();
+    let name = if base.is_empty() {
+        "ai".to_string()
+    } else {
+        format!("ai-{base}")
+    };
+    let exists = {
+        let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+            // No server yet — Start will spawn it.
+            return ai_start(name);
+        };
+        send_request(&mut stream, &Request::List)?;
+        match read_response(&mut stream)? {
+            Response::Sessions { sessions } => sessions.iter().any(|s| s.name == name),
+            _ => false,
+        }
+    };
+    if exists {
+        join(Some(name))
+    } else {
+        ai_start(name)
+    }
+}
+
+fn ai_start(name: String) -> Result<()> {
+    let (cols, rows) = terminal_size();
+    attach_flow(Request::Start {
+        name,
+        cwd: current_dir(),
+        cols,
+        rows,
+        detached: false,
+        agent: true,
+    })
+}
+
+/// Lists AI agents running inside katu sessions; `--pick` opens fzf and
+/// jumps to the chosen one.
+pub fn agents(pick: bool) -> Result<()> {
+    let config = Config::load().unwrap_or_default();
+    let ai_binary = config
+        .ai
+        .command
+        .split_whitespace()
+        .next()
+        .unwrap_or("claude")
+        .to_string();
+    if !crate::agents::binary_exists(&ai_binary) {
+        bail!("`{ai_binary}` is not installed (configure [ai] command in katu.toml)");
+    }
+    let discovered = crate::agents::discover(&ai_binary);
+    if discovered.is_empty() {
+        println!("No AI agents running.");
+        return Ok(());
+    }
+    let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+        println!(
+            "{} agent(s) running, but none inside katu (no server).",
+            discovered.len()
+        );
+        return Ok(());
+    };
+    send_request(&mut stream, &Request::Panes)?;
+    let panes = match read_response(&mut stream)? {
+        Response::Panes { panes } => panes,
+        Response::Error { message } => bail!(message),
+        _ => bail!("unexpected server response"),
+    };
+    let by_pid: std::collections::HashMap<u32, &katu_core::protocol::PaneRef> = panes
+        .iter()
+        .filter_map(|pane| pane.pid.map(|pid| (pid, pane)))
+        .collect();
+
+    // An agent lives in the pane whose shell is among its ancestors.
+    let mut rows: Vec<(crate::agents::Agent, &katu_core::protocol::PaneRef)> = discovered
+        .into_iter()
+        .filter_map(|agent| {
+            crate::agents::ancestors(agent.pid)
+                .iter()
+                .find_map(|pid| by_pid.get(pid).copied())
+                .map(|pane| (agent, pane))
+        })
+        .collect();
+    if rows.is_empty() {
+        println!("No AI agents running inside katu sessions.");
+        return Ok(());
+    }
+    // Most urgent first: waiting, then busy, then idle.
+    rows.sort_by_key(|(agent, _)| std::cmp::Reverse(agent.status()));
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|(agent, pane)| {
+            let status = agent.status();
+            let (color, marker) = match status {
+                crate::agents::AgentStatus::Waiting => ("\x1b[33m", "●"),
+                crate::agents::AgentStatus::Busy => ("\x1b[31m", "●"),
+                crate::agents::AgentStatus::Idle => ("\x1b[32m", "○"),
+            };
+            let age = timefmt::humanize_secs(now_ms.saturating_sub(agent.started_at_ms) / 1000);
+            let cwd = tilde(&agent.cwd);
+            format!(
+                "{}\t{}\t{}\t{color}{marker}\x1b[0m {:8} {:16} {age:>4}  {}:{}.{}  {cwd}",
+                pane.session,
+                pane.window,
+                pane.pane,
+                status.label(),
+                agent.name,
+                pane.session,
+                pane.window,
+                pane.pane,
+            )
+        })
+        .collect();
+
+    if !pick {
+        for line in &lines {
+            // Drop the hidden jump-target columns for plain output.
+            println!("{}", line.splitn(4, '\t').nth(3).unwrap_or(line));
+        }
+        return Ok(());
+    }
+    pick_and_jump(&lines)
+}
+
+/// Runs fzf over agent rows (three hidden tab-separated jump columns) and
+/// focuses the selected pane.
+fn pick_and_jump(lines: &[String]) -> Result<()> {
+    let mut fzf = Command::new("fzf")
+        .args(["--ansi", "--delimiter", "\t", "--with-nth", "4.."])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("fzf is required for --pick (run `katu agents` without it)")?;
+    fzf.stdin
+        .as_mut()
+        .context("fzf stdin unavailable")?
+        .write_all(lines.join("\n").as_bytes())?;
+    let output = fzf.wait_with_output()?;
+    if !output.status.success() {
+        return Ok(()); // cancelled
+    }
+    let selection = String::from_utf8_lossy(&output.stdout);
+    let mut fields = selection.trim_end().split('\t');
+    let (Some(session), Some(window), Some(pane)) = (fields.next(), fields.next(), fields.next())
+    else {
+        return Ok(());
+    };
+    let window: u32 = window.parse().context("bad window in selection")?;
+    let pane: u32 = pane.parse().context("bad pane in selection")?;
+
+    // Focus server-side first, then bring a client there.
+    let mut stream =
+        UnixStream::connect(paths::socket_path()).context("the katu server is not running")?;
+    send_request(
+        &mut stream,
+        &Request::Command {
+            name: session.to_string(),
+            command: SessionCommand::FocusPane { window, pane },
+        },
+    )?;
+    read_response(&mut stream)?;
+
+    match std::env::var(ENV_SESSION) {
+        Ok(current) if current == session => Ok(()), // window switched in place
+        Ok(_) => {
+            println!(
+                "Agent is in session '{session}'; detach (prefix+d), then `katu join {session}`."
+            );
+            Ok(())
+        }
+        Err(_) => join(Some(session.to_string())),
+    }
+}
+
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if path.starts_with(&home) => path.replacen(&home, "~", 1),
+        _ => path.to_string(),
     }
 }
 

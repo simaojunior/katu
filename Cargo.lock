@@ -283,6 +283,7 @@ dependencies = [
  "katu-core",
  "libc",
  "portable-pty",
+ "serde",
  "serde_json",
  "signal-hook",
  "tokio",

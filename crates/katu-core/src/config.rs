@@ -45,12 +45,15 @@ pub enum StatusBar {
 #[serde(default)]
 pub struct AiConfig {
     pub context_directory: String,
+    /// Command `katu ai` and the agent-window binding launch.
+    pub command: String,
 }
 
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
             context_directory: "~/.katu/ai-contexts/".into(),
+            command: "claude".into(),
         }
     }
 }
@@ -84,6 +87,8 @@ pub struct Bindings {
     pub pane_grow: String,
     pub pane_shrink: String,
     pub scrollback: String,
+    /// Open a new window running the AI command (`[ai] command`).
+    pub agent_window: String,
 }
 
 impl Default for Bindings {
@@ -113,6 +118,7 @@ impl Default for Bindings {
             pane_grow: "prefix + =".into(),
             pane_shrink: "prefix + -".into(),
             scrollback: "alt + y".into(),
+            agent_window: "prefix + a".into(),
         }
     }
 }
@@ -137,8 +143,12 @@ impl Config {
         dirs::config_dir().map(|dir| dir.join("katu").join("katu.toml"))
     }
 
-    /// Loads the config file, falling back to defaults when it does not exist.
+    /// Loads the config file (`$KATU_CONFIG` overrides the default path),
+    /// falling back to defaults when it does not exist.
     pub fn load() -> Result<Self, ConfigError> {
+        if let Some(path) = std::env::var_os("KATU_CONFIG") {
+            return Self::load_from(Path::new(&path));
+        }
         match Self::default_path() {
             Some(path) if path.exists() => Self::load_from(&path),
             _ => Ok(Self::default()),

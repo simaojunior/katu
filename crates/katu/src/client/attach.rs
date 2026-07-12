@@ -53,6 +53,7 @@ impl KeyMap {
             bind(&bindings.pane_grow, Prefixed(b'='), Cmd::ResizeGrow);
             bind(&bindings.pane_shrink, Prefixed(b'-'), Cmd::ResizeShrink);
             bind(&bindings.scrollback, Alt(b'y'), Cmd::ScrollbackEnter);
+            bind(&bindings.agent_window, Prefixed(b'a'), Cmd::NewAgentWindow);
             for (binding, fallback, direction) in [
                 (&bindings.pane_focus_left, b'h', Direction::Left),
                 (&bindings.pane_focus_down, b'j', Direction::Down),
