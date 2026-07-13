@@ -55,6 +55,9 @@ pub enum Request {
     /// List every pane across all sessions with its shell pid, so external
     /// processes (AI agents) can be mapped to the pane hosting them.
     Panes,
+    /// Re-read `katu.toml` into the running server. A malformed file is
+    /// rejected without touching the previous config or any session.
+    Reload,
 }
 
 /// Workspace commands, sent either as a [`Request::Command`] from the CLI
@@ -207,6 +210,14 @@ mod tests {
         };
         let json = serde_json::to_string(&req).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+    }
+
+    #[test]
+    fn reload_and_panes_roundtrip() {
+        for req in [Request::Reload, Request::Panes] {
+            let json = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        }
     }
 
     #[test]

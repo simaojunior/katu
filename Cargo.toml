@@ -14,6 +14,7 @@ katu-core = { path = "crates/katu-core" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 crossterm = "0.28"
 dirs = "6"
 libc = "0.2"

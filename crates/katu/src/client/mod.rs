@@ -96,6 +96,23 @@ pub fn stop(name: Option<String>, all: bool) -> Result<()> {
     }
 }
 
+/// Re-reads `katu.toml` into the running server. Keybindings apply on the
+/// next attach (the client reads config fresh each time); status theme
+/// and AI command apply immediately to every running session.
+pub fn reload() -> Result<()> {
+    let mut stream =
+        UnixStream::connect(paths::socket_path()).context("the katu server is not running")?;
+    send_request(&mut stream, &Request::Reload)?;
+    match read_response(&mut stream)? {
+        Response::Ok { message } => {
+            println!("{message}");
+            Ok(())
+        }
+        Response::Error { message } => bail!(message),
+        _ => bail!("unexpected server response"),
+    }
+}
+
 pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
     let name = session
         .or_else(|| std::env::var(ENV_SESSION).ok())

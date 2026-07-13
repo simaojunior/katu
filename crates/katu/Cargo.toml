@@ -12,6 +12,7 @@ katu-core.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 crossterm.workspace = true
 libc.workspace = true
 portable-pty.workspace = true

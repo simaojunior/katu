@@ -1,5 +1,6 @@
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use katu_core::protocol::SessionCommand;
 
 use crate::{client, server};
@@ -55,6 +56,10 @@ pub enum Command {
         #[arg(long)]
         pick: bool,
     },
+    /// Re-read katu.toml into the running server without restarting sessions
+    Reload,
+    /// Print a shell completion script, e.g. `katu completions fish > ~/.config/fish/completions/katu.fish`
+    Completions { shell: Shell },
     /// Print a pane's scrollback, e.g. `katu capture | claude "explain this error"`
     Capture {
         /// Pane to capture (only pane 1 exists until splits land)
@@ -99,6 +104,13 @@ pub fn run() -> Result<()> {
         Some(Command::Stop { name, all }) => client::stop(name, all),
         Some(Command::Ai { window }) => client::ai(window),
         Some(Command::Agents { pick }) => client::agents(pick),
+        Some(Command::Reload) => client::reload(),
+        Some(Command::Completions { shell }) => {
+            let mut cmd = Cli::command();
+            let name = cmd.get_name().to_string();
+            clap_complete::generate(shell, &mut cmd, name, &mut std::io::stdout());
+            Ok(())
+        }
         Some(Command::Capture { pane, session }) => client::capture(session, pane),
         Some(Command::Split { horizontal, .. }) => client::command(if horizontal {
             SessionCommand::SplitHorizontal

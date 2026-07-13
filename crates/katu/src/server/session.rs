@@ -75,6 +75,12 @@ pub enum SessionMsg {
     Panes {
         reply: oneshot::Sender<Vec<(u32, u32, Option<u32>)>>,
     },
+    /// Applies a `katu reload`d config to this already-running session.
+    ConfigChanged {
+        status_bar: StatusBar,
+        theme: StatusTheme,
+        ai_command: String,
+    },
     Kill,
 }
 
@@ -115,6 +121,16 @@ impl SessionHandle {
 
     pub fn kill(&self) {
         let _ = self.msg_tx.send(SessionMsg::Kill);
+    }
+
+    /// Applies a reloaded config: new status bar visibility, status theme,
+    /// and AI command, effective on the next render.
+    pub fn reload(&self, status_bar: StatusBar, theme: StatusTheme, ai_command: String) {
+        let _ = self.msg_tx.send(SessionMsg::ConfigChanged {
+            status_bar,
+            theme,
+            ai_command,
+        });
     }
 
     /// False once the actor task has ended (or crashed); the server drops
@@ -539,6 +555,16 @@ impl SessionActor {
                     }
                 }
                 let _ = reply.send(panes);
+            }
+            SessionMsg::ConfigChanged {
+                status_bar,
+                theme,
+                ai_command,
+            } => {
+                self.status_bar = status_bar;
+                self.theme = theme;
+                self.ai_command = ai_command;
+                plan.full = true;
             }
             SessionMsg::Kill => {
                 for pane in self.panes.values_mut() {

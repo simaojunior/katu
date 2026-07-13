@@ -21,6 +21,8 @@ creating `main` if none exists.
 | `katu agents` | List AI agents running inside katu, most urgent first |
 | `katu agents --pick` | Choose an agent with fzf and jump to its pane |
 | `katu capture [--pane N]` | Print a pane's visible contents, e.g. `katu capture \| claude "explain this"` |
+| `katu reload` | Re-read `katu.toml` into the running server without restarting any session |
+| `katu completions <shell>` | Print a completion script for bash/zsh/fish/elvish/PowerShell |
 
 `split`, `window new`, `ai` (inside form), and `capture` (without
 `--session`) act on the session you are attached to via `$KATU_SESSION`.
@@ -154,8 +156,15 @@ agent_popup = "alt + a"
 agent_picker = "alt + u"
 ```
 
-The server reads the config at startup, so apply changes with
-`katu stop --all` and a fresh `katu`.
+Run `katu reload` to apply changes to a running server without killing any
+session: status bar theme, visibility, and the AI command update
+immediately on every attached session; keybindings apply the next time you
+attach (the client reads `katu.toml` fresh on each `katu`/`katu join`, so
+even without `reload` a detach-then-reattach picks up new bindings). A
+malformed file is rejected with an error and the previous config keeps
+running — `katu reload` can't take down a session with a typo. Only
+`ai.context_directory` needs a fresh session to take effect, since it's
+baked into a session's `$KATU_AI_CONTEXT` path at creation time.
 
 ### [ui] theme
 
@@ -243,9 +252,12 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
 - **Alt chords type letters instead** — the terminal must send Alt as an
   ESC prefix (ghostty, wezterm, kitty, alacritty, and foot all do by
   default; in some terminals it is an option called "Alt sends Escape").
-- **Changes don't apply after upgrading or editing config** — the daemon
-  keeps running with the old code and config: `katu stop --all`, then
-  start again.
+- **Config edits don't apply** — run `katu reload` (or detach and
+  reattach, for keybindings). If `reload` errors, your `katu.toml` has a
+  mistake; the message names the line.
+- **Changes don't apply after upgrading the katu binary itself** — the
+  daemon keeps running the old code until restarted: `katu stop --all`,
+  then start again.
 - **A full-screen app looks garbled** — press `ctrl+l` in that pane to
   repaint; please report what caused it.
 - **Where are errors logged?** — `~/.katu/server.log`; run with

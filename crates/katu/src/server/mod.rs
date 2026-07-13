@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{bail, Context, Result};
 use katu_core::config::Config;
@@ -29,11 +29,19 @@ use tracing::{error, info, warn};
 use session::SessionHandle;
 
 struct State {
-    config: Config,
+    config: RwLock<Config>,
     sessions: Mutex<HashMap<String, SessionHandle>>,
     shutdown: Notify,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
     next_session_id: AtomicU64,
+}
+
+impl State {
+    /// A cheap clone of the live config; used instead of holding the lock
+    /// across a session-creation call.
+    fn config(&self) -> Config {
+        self.config.read().expect("config lock poisoned").clone()
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -83,14 +91,16 @@ async fn serve() -> Result<()> {
 
     let (exit_tx, mut exit_rx) = mpsc::unbounded_channel();
     let state = Arc::new(State {
-        config,
+        config: RwLock::new(config),
         sessions: Mutex::new(HashMap::new()),
         shutdown: Notify::new(),
         exit_tx,
         next_session_id: AtomicU64::new(1),
     });
-    // Feeds the status line's per-window AI agent markers.
-    crate::agents::spawn_watcher(&state.config.ai.command);
+    // Feeds the status line's per-window AI agent markers. Watches whatever
+    // [ai] command was configured at startup; a later `katu reload` updates
+    // sessions' own command but not this watcher's target (see `agents.rs`).
+    crate::agents::spawn_watcher(&state.config().ai.command);
     info!(socket = %socket.display(), "katu server listening");
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -178,6 +188,10 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
         }
         Request::Capture { name, pane } => {
             let response = capture_session(&state, &name, pane).await;
+            respond(&mut writer, &response).await
+        }
+        Request::Reload => {
+            let response = reload_config(&state);
             respond(&mut writer, &response).await
         }
         Request::Panes => {
@@ -303,6 +317,39 @@ fn purge_dead(sessions: &mut HashMap<String, SessionHandle>) {
     });
 }
 
+/// Re-reads `katu.toml` and applies it to the running server. A malformed
+/// file is rejected outright, leaving the previous config (and every
+/// running session) untouched — a bad edit can't take down a session.
+/// Already-running sessions get their status bar, theme, and AI command
+/// updated in place; keybindings are read by the client on next attach.
+fn reload_config(state: &Arc<State>) -> Response {
+    let new_config = match Config::load() {
+        Ok(config) => config,
+        Err(err) => {
+            return Response::Error {
+                message: format!("config not reloaded: {err}"),
+            }
+        }
+    };
+    let status_bar = new_config.ui.status_bar;
+    let theme = status::StatusTheme::from_name(&new_config.ui.theme);
+    let ai_command = new_config.ai.command.clone();
+    *state.config.write().expect("config lock poisoned") = new_config;
+
+    let handles: Vec<SessionHandle> = {
+        let mut sessions = state.sessions.lock().expect("sessions lock poisoned");
+        purge_dead(&mut sessions);
+        sessions.values().cloned().collect()
+    };
+    for handle in &handles {
+        handle.reload(status_bar, theme, ai_command.clone());
+    }
+    info!(sessions = handles.len(), "config reloaded");
+    Response::Ok {
+        message: format!("config reloaded ({} session(s) updated)", handles.len()),
+    }
+}
+
 fn create_session(
     state: &Arc<State>,
     name: &str,
@@ -313,16 +360,17 @@ fn create_session(
 ) -> Result<SessionHandle> {
     katu_core::validate_session_name(name)?;
     let id = state.next_session_id.fetch_add(1, Ordering::SeqCst);
+    let config = state.config();
     let handle = session::spawn(
         id,
         name,
         cwd,
         cols,
         rows,
-        &state.config.ai_context_dir(),
-        state.config.ui.status_bar,
-        status::StatusTheme::from_name(&state.config.ui.theme),
-        state.config.ai.command.clone(),
+        &config.ai_context_dir(),
+        config.ui.status_bar,
+        status::StatusTheme::from_name(&config.ui.theme),
+        config.ai.command,
         agent,
         state.exit_tx.clone(),
     )?;

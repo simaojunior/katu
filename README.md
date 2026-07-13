@@ -18,6 +18,8 @@ katu split --horizontal  # split the current pane top/bottom
 katu window new          # open a new window (tab)
 katu stop api            # kill one session
 katu stop --all          # kill the server and every session
+katu reload              # apply katu.toml changes without restarting anything
+katu completions fish > ~/.config/fish/completions/katu.fish  # or bash/zsh/elvish/powershell
 ```
 
 Detach with `ctrl+space` then `d`. The shell keeps running in the background.
@@ -137,10 +139,15 @@ pane_close = "alt + q"
 pane_grow = "prefix + ="
 pane_shrink = "prefix + -"
 scrollback = "alt + y"
-agent_window = "prefix + a"
+popup = "alt + p"
+agent_popup = "alt + a"
+agent_picker = "alt + u"
 ```
 
-`$KATU_CONFIG` overrides the config file path.
+`$KATU_CONFIG` overrides the config file path. Run `katu reload` to apply
+edits to a running server without restarting any session — status theme,
+visibility, and the AI command update immediately; a malformed file is
+rejected with an error instead of touching anything.
 
 ## Architecture
 
