@@ -1,27 +1,26 @@
-# Quick Note 2026-07-10 1856
-
-```markdown
 # Product Requirements Document (PRD)
 
 **Product Name:** Katu
-**Document Version:** 1.2 (Final Draft)
-**Status:** Ready for Development
+**Document Version:** 1.3
+**Status:** Living document — updated after each shipped milestone (see [Version History](#version-history))
+
+> v1.2 was frozen the day development started and never described anything built since. v1.3 folds the shipped v0.2–v0.4 work (windows, panes, status themes, AI agent management, config reload) into the requirements instead of leaving them undocumented outside [docs/manual.md](docs/manual.md). This is now the source of truth for *what katu does*; the manual stays the source of truth for *exact keybindings and config syntax*.
 
 ## 1. Executive Summary
 **Katu** is a modern, minimalist terminal multiplexer designed to replace legacy tools like `tmux`. It eliminates cognitive overload by replacing cryptic flags with semantic verbs, offering a frictionless user experience. Drawing inspiration from Japanese principles like *Kanso* (simplicity), *Shugyō* (disciplined focus), and *Yaoki* (resilience), Katu acts as an invisible yet unbreakable backbone for asynchronous backend processes.
 
-Crucially, Katu is built for the modern AI-assisted engineering workflow: it features native **AI Context Synchronization** through a strict Unix-philosophy approach, ensuring that your LLM assistant automatically switches its conversational context whenever you switch terminal sessions, without bloating the core application.
+Crucially, Katu is built for the modern AI-assisted engineering workflow: it features native **AI Context Synchronization** and **AI Agent Management** through a strict Unix-philosophy approach, ensuring that your LLM assistant automatically switches its conversational context whenever you switch terminal sessions, and stays visible and reachable without ever leaving your current view — without bloating the core application.
 
 ## 2. Target Audience
 * Backend and cloud software engineers who require robust, long-running terminal sessions for asynchronous processing and infrastructure management.
-* Developers who heavily integrate AI assistants into their daily coding workflows.
-* Tech enthusiasts who manage highly customized, aesthetically clean terminal environments and value declarative, reproducible dotfiles (e.g., NixOS environments).
+* Developers who heavily integrate AI assistants into their daily coding workflows and juggle multiple agents across projects.
+* Tech enthusiasts who manage highly customized, aesthetically clean terminal environments and value declarative, reproducible dotfiles (e.g., NixOS configurations built with Home Manager).
 
 ## 3. Core Architecture & Philosophy
 * **Unix Philosophy:** Katu does one thing perfectly—terminal multiplexing and state management. It delegates AI API communication to external CLIs, maintaining a lightweight core.
 * **Semantic CLI:** Commands must read like natural language.
-* **Aesthetic Minimalism:** The default UI must be distraction-free, prioritizing code visibility over heavy status bars.
-* **Declarative Configuration:** Settings are managed via modern, readable TOML formats.
+* **Aesthetic Minimalism:** The default UI must be distraction-free, prioritizing code visibility over heavy status bars. Where a status bar is wanted, its look is a first-class, swappable choice — not a hardcoded aesthetic.
+* **Declarative Configuration:** Settings are managed via modern, readable TOML formats, and configuration changes should take effect without discarding running state.
 
 ---
 
@@ -37,6 +36,13 @@ The CLI relies on a verb-based architecture to maximize intuition.
 | **List** | `katu list` (or `ls`) | Displays a formatted list of active/inactive sessions. |
 | **Stop** | `katu stop [name]` | Kills a specific session. |
 | **Stop All** | `katu stop --all` | Kills the server and all background sessions. |
+| **Split** | `katu split [--horizontal]` | Splits the current pane (side by side by default). |
+| **New Window** | `katu window new` | Opens a new window in the current session. |
+| **AI Agent** | `katu ai [--window]` | Summons the AI popup (or a full window), inside a session or as a dedicated session. |
+| **Agent List** | `katu agents [--pick]` | Lists running AI agents across all sessions; `--pick` jumps to one via fzf. |
+| **Capture** | `katu capture [--pane N]` | Prints a pane's visible contents, for piping to an external tool. |
+| **Reload** | `katu reload` | Re-reads `katu.toml` into the running server without restarting any session (§5.1). |
+| **Completions** | `katu completions <shell>` | Prints a bash/zsh/fish/elvish/PowerShell completion script generated from the CLI definition. |
 
 ### 4.2. Smart Default Session Behavior
 To reduce onboarding friction, the base `katu` command acts intelligently:
@@ -54,9 +60,13 @@ Katu treats AI context as a first-class citizen by mapping it to the workspace s
 
 ### 4.4. Workspace Management (Windows & Panes)
 Window management borrows concepts from modern tiling window managers, focusing on spatial awareness.
-* **Split Vertical:** `katu split --vertical`
-* **Split Horizontal:** `katu split --horizontal`
-* **New Window:** `katu window new`
+* **Split:** `katu split` (side by side) or `katu split --horizontal` (stacked); default keybinding `alt + \` / `alt + -`.
+* **New Window:** `katu window new`; default keybinding `alt + n`. Windows behave as tabs, addressable by number (`alt + 1`–`9`).
+* **Directional Pane Focus:** `alt + h/j/k/l` moves focus to the nearest pane in that direction, tiling-window-manager style.
+* **Pane Resize:** `alt + H/J/K/L` moves the nearest split divider in 5% steps.
+* **Zoom:** `alt + z` toggles the active pane to fill the whole window and back.
+* **Scrollback:** `alt + y` enters a history view (1,000 lines) with line/page navigation; any workspace command or `q`/`Esc` exits it.
+* **Close:** `alt + q` closes the active pane (its sibling absorbs the space); `alt + Q` closes the whole window.
 
 ### 4.5. Visual Output
 The `katu list` command outputs a highly readable, clean interface, indicating process health and AI context availability without dense process IDs.
@@ -70,46 +80,80 @@ The `katu list` command outputs a highly readable, clean interface, indicating p
 
 ```
 
+### 4.6. Status Line Themes
+The status line is opt-in by default (`status_bar = "auto"`: hidden with one window, shown from the second on) and its visual style is a swappable choice, not a fixed look:
+
+| Theme | Description |
+| :--- | :--- |
+| `shugyo` (default) | A wezterm-style bar: window tabs with a per-process icon and the pane's directory on the left; date, clock, battery, and session name on the right. Truecolor + Nerd Font. |
+| `craftzdog` | A flat, Solarized-dark bar in the tradition of classic tmux status lines: `session:window.pane` and username on the left, tabs in the middle, hostname on the right. Truecolor only, no font requirements. |
+| `minimal` | A plain reverse-video bar with no color or font dependency. |
+
+Both truecolor themes also surface **AI Agent Management** state (§4.7): a window hosting an agent gets a marker colored by how urgently it needs attention.
+
+### 4.7. AI Agent Management
+Beyond context injection, Katu is aware of AI agents (e.g., Claude Code) as first-class occupants of a session, not just processes that happen to be running in a pane.
+
+* **Agent Discovery:** Katu queries the AI CLI's own agent registry (e.g. `claude agents --json`) and maps each agent to the katu pane hosting it via process ancestry — no custom hooks required.
+* **Agent Popup:** `katu ai` (or `alt + a` inside a session) summons a floating popup running the AI command, centered over the current view. Toggling it again **hides** it without killing the process — the agent keeps working, and the popup's exact screen is preserved for next time.
+* **Agent Picker:** `katu agents --pick` (or `alt + u`) opens an fzf picker, also as a popup, listing every running agent across every session sorted by urgency (waiting for input first); choosing one jumps to its pane.
+* **Status Line Awareness:** Any window or popup hosting an agent shows a marker colored by state — most urgently, whether it is *waiting for your input* — so attention-worthy agents are visible without opening the picker.
+* **Scratch Popup:** `alt + p` gives the same floating-pane mechanism for a plain shell, independent of the AI popup — both can be summoned and hidden independently.
+
 ---
 
 ## 5. Non-Functional Requirements
 
 ### 5.1. Configuration Management
 
-* Managed via a declarative **TOML** file located at `~/.config/katu/katu.toml`.
-* Designed to easily integrate with dotfile managers and NixOS configurations.
+* Managed via a declarative **TOML** file located at `~/.config/katu/katu.toml` (overridable via `$KATU_CONFIG`).
+* Designed to easily integrate with dotfile managers and NixOS configurations — katu ships a Nix flake package output for direct Home Manager consumption.
+* Every keybinding is individually rebindable, in either `prefix + <key>` or `alt + <key>` form.
+* **Hot Reload:** `katu reload` re-reads the config file into the running server without discarding any session, pane, or popup. A malformed file is rejected with an error and the previous configuration keeps running — a bad edit can't take down an active session. New keybindings apply on your next attach; status line theme and AI command changes apply immediately to already-running sessions.
 
 *Example `katu.toml`:*
 
 ```toml
 [ui]
-theme = "minimal"
-status_bar = "hidden" # Prioritizes clean code view
+theme = "shugyo"          # shugyo | craftzdog | minimal
+status_bar = "auto"        # auto | visible | hidden
 
 [ai]
 context_directory = "~/.katu/ai-contexts/"
+command = "claude"
 
 [bindings]
 prefix = "ctrl+space"
-split_vertical = "prefix + v"
-split_horizontal = "prefix + h"
-
+split_vertical = "alt + \\"
+split_horizontal = "alt + -"
+# ... every action is individually rebindable — see docs/manual.md
 ```
 
 ### 5.2. Client-Server Architecture
 
 * **Server:** A lightweight, resilient daemon running in the background. It maintains terminal state, handles unexpected disconnects, and manages the AI context state files.
-* **Client:** A fast, stateless binary that connects to the server socket via IPC and renders the UI.
+* **Client:** A fast, stateless binary that connects to the server socket via IPC and renders the UI. Configuration reload (§5.1) is a request over this same socket — no separate signal-handling or pidfile machinery.
 
 ### 5.3. Performance & Security
 
-* **Startup Time:** Client attach must be practically instantaneous (< 50ms).
-* **Resource Usage:** Low CPU and memory footprint to run smoothly alongside heavy backend applications, databases, and message queues.
+* **Startup Time:** Client attach must be practically instantaneous (< 50ms). *(Measured on the reference machine: a `katu list` round trip completes in ~2ms.)*
+* **Resource Usage:** Low CPU and memory footprint to run smoothly alongside heavy backend applications, databases, and message queues. *(Measured: server RSS ≈ 5.7MB at idle with one session.)*
 * **Security:** Context directories and configuration files containing sensitive data must be generated with strict file permissions (e.g., `600`).
 
 ---
 
-## 6. Future Considerations (V2)
+## 6. Future Considerations
 
-* Support for sharing sessions across different machines for remote pair programming.
-* Cloud-sync capabilities for seamless `katu.toml` and AI context transitions between local and remote cloud environments.
+* Copy mode: select and yank text from scrollback (v0.4/v0.5).
+* Mouse support for pane focus, resize, and scrollback.
+* Remote session sharing for pair programming across machines.
+* Cloud-sync capabilities for seamless `katu.toml` and AI context transitions between local and remote environments.
+
+---
+
+## Version History
+
+| Version | Date | Summary |
+| :--- | :--- | :--- |
+| 1.2 | 2026-07-10 | Original vision doc: sessions, CLI, AI context injection, config, client-server architecture. |
+| 1.3 | 2026-07-13 | Documents the shipped v0.2–v0.4 work: windows/panes/zoom/resize/scrollback, swappable status themes, AI agent management (popups, picker, discovery), config hot reload (`katu reload`), and shell completions. |
