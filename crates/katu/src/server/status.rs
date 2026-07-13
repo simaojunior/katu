@@ -1,20 +1,26 @@
-//! The "shugyo" status line: a port of the user's wezterm tab bar — window
-//! tabs with per-process Nerd Font icons and the pane's directory on the
-//! left; date, clock, battery, and session name on the right. Colors are
-//! the IBM Carbon dark palette the wezterm theme resolves to.
+//! Status line themes.
 //!
-//! Rendered with 24-bit SGR colors straight to the client terminal, so it
-//! expects truecolor support and a Nerd Font. The `minimal` theme remains
-//! for terminals without either.
+//! `shugyo` (default) ports the user's wezterm tab bar — window tabs with
+//! per-process Nerd Font icons and the pane's directory on the left; date,
+//! clock, battery, and session name on the right, in the IBM Carbon dark
+//! palette the wezterm theme resolves to.
+//!
+//! `craftzdog` is a pixel-faithful clone of the user's tmux statusline
+//! (Solarized dark, flat color blocks, no separators): `session:window.pane`
+//! and username on the left, tabs in the middle, hostname on the right.
+//!
+//! Both need truecolor SGR support; `shugyo` also expects a Nerd Font. The
+//! `minimal` theme remains a dependency-free reverse-video bar for
+//! terminals without either.
 
 use super::render;
 
 /// Which status line to draw. Any unknown config value falls back to the
-/// default `shugyo` theme; `minimal` keeps the dependency-free reverse
-/// video bar for terminals without truecolor or a Nerd Font.
+/// default `shugyo` theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusTheme {
     Shugyo,
+    Craftzdog,
     Minimal,
 }
 
@@ -22,6 +28,8 @@ impl StatusTheme {
     pub fn from_name(name: &str) -> Self {
         if name.eq_ignore_ascii_case("minimal") {
             Self::Minimal
+        } else if name.eq_ignore_ascii_case("craftzdog") {
+            Self::Craftzdog
         } else {
             Self::Shugyo
         }
@@ -60,17 +68,30 @@ pub struct WindowTab {
     pub agent: Option<crate::agents::AgentStatus>,
 }
 
-/// One colored fragment of the status line.
+/// One colored fragment of the status line. `bg: None` paints the row's
+/// base background; `Some` gives the segment its own block color (the
+/// flat color-block look `craftzdog` needs).
 struct Segment {
-    color: (u8, u8, u8),
+    fg: (u8, u8, u8),
+    bg: Option<(u8, u8, u8)>,
     bold: bool,
     text: String,
 }
 
 impl Segment {
-    fn new(color: (u8, u8, u8), bold: bool, text: impl Into<String>) -> Self {
+    fn new(fg: (u8, u8, u8), bold: bool, text: impl Into<String>) -> Self {
         Self {
-            color,
+            fg,
+            bg: None,
+            bold,
+            text: text.into(),
+        }
+    }
+
+    fn styled(fg: (u8, u8, u8), bg: (u8, u8, u8), bold: bool, text: impl Into<String>) -> Self {
+        Self {
+            fg,
+            bg: Some(bg),
             bold,
             text: text.into(),
         }
@@ -79,6 +100,37 @@ impl Segment {
     fn width(&self) -> u16 {
         self.text.chars().count() as u16
     }
+}
+
+/// Solarized dark — the palette the user's tmux statusline is built from.
+/// Named after the official Solarized base labels; `NEAR_BLACK` is the
+/// config's own custom text color for the light gray blocks (not a
+/// standard Solarized value).
+mod solarized {
+    pub const BASE03: (u8, u8, u8) = (0x00, 0x2b, 0x36); // status bar bg
+    pub const BASE02: (u8, u8, u8) = (0x07, 0x36, 0x42); // text on BASE2
+    pub const BASE0: (u8, u8, u8) = (0x83, 0x94, 0x96); // inactive tab text
+    pub const BASE1: (u8, u8, u8) = (0x93, 0xa1, 0xa1); // gray block bg
+    pub const BASE2: (u8, u8, u8) = (0xee, 0xe8, 0xd5); // cream block bg
+    pub const YELLOW: (u8, u8, u8) = (0xb5, 0x89, 0x00); // active-tab accent
+    pub const NEAR_BLACK: (u8, u8, u8) = (0x15, 0x16, 0x1e); // text on BASE1
+}
+
+/// The machine's hostname (`gethostname(2)`); `"host"` if it can't be read.
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    if !ok {
+        return "host".to_string();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+fn username() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_string())
 }
 
 /// wezterm.nerdfonts.fa_calendar
@@ -177,7 +229,7 @@ fn local_time() -> (usize, String) {
 /// Draws the whole status row: tabs left, clock/battery/session right,
 /// on the mantle-colored bar. `popup_agent` flags an AI agent living in
 /// the (possibly hidden) popup.
-pub fn draw(
+pub fn draw_shugyo(
     buf: &mut Vec<u8>,
     row: u16,
     cols: u16,
@@ -194,11 +246,7 @@ pub fn draw(
         };
         left.push(Segment::new(text_color, false, format!("  {}", i + 1)));
         let icon = process_icon(&tab.process);
-        left.push(Segment::new(
-            icon.color,
-            icon.bold,
-            format!(" {}", icon.text),
-        ));
+        left.push(Segment::new(icon.fg, icon.bold, format!(" {}", icon.text)));
         left.push(Segment::new(
             text_color,
             tab.active,
@@ -245,13 +293,80 @@ pub fn draw(
     }
     right.push(Segment::new(carbon::PINK, true, format!("  󰍹  {session} ")));
 
-    compose(buf, row, cols, &left, &right);
+    compose(buf, row, cols, carbon::MANTLE, &left, &right);
 }
 
-fn compose(buf: &mut Vec<u8>, row: u16, cols: u16, left: &[Segment], right: &[Segment]) {
+/// Draws a pixel-faithful clone of the user's tmux statusline: identity
+/// (`session:window.pane`) and username on the left in flat Solarized
+/// blocks, window tabs (active tab gets a two-tone cream/yellow block,
+/// inactive tabs are plain dim text — exactly the source config's
+/// `window-status-format`), and the hostname on the right. No icons, no
+/// separators between blocks — that absence is the source theme's actual
+/// rendered look, not an omission.
+pub fn draw_craftzdog(
+    buf: &mut Vec<u8>,
+    row: u16,
+    cols: u16,
+    session: &str,
+    active_window: u32,
+    active_pane: u32,
+    tabs: &[WindowTab],
+) {
+    use solarized::{BASE0, BASE02, BASE03, BASE1, BASE2, NEAR_BLACK, YELLOW};
+
+    let mut left = vec![
+        Segment::styled(
+            BASE02,
+            BASE2,
+            true,
+            format!(" {session}:{active_window}.{active_pane} "),
+        ),
+        Segment::styled(NEAR_BLACK, BASE1, true, format!(" {} ", username())),
+    ];
+    for (i, tab) in tabs.iter().enumerate() {
+        if tab.active {
+            left.push(Segment::styled(
+                YELLOW,
+                BASE2,
+                false,
+                format!(" {} ", i + 1),
+            ));
+            left.push(Segment::styled(
+                BASE2,
+                YELLOW,
+                false,
+                format!(" {} ", tab.cwd),
+            ));
+        } else {
+            left.push(Segment::new(
+                BASE0,
+                false,
+                format!(" {}  {} ", i + 1, tab.cwd),
+            ));
+        }
+    }
+
+    let right = vec![Segment::styled(
+        NEAR_BLACK,
+        BASE1,
+        true,
+        format!(" {} ", hostname()),
+    )];
+
+    compose(buf, row, cols, BASE03, &left, &right);
+}
+
+fn compose(
+    buf: &mut Vec<u8>,
+    row: u16,
+    cols: u16,
+    base_bg: (u8, u8, u8),
+    left: &[Segment],
+    right: &[Segment],
+) {
     render::move_to(buf, row, 0);
     // Paint the bar; ECH erases with the current background (BCE).
-    buf.extend_from_slice(sgr(carbon::SUBTEXT1, false).as_bytes());
+    buf.extend_from_slice(sgr(carbon::SUBTEXT1, base_bg, false).as_bytes());
     buf.extend_from_slice(format!("\x1b[{cols}X").as_bytes());
 
     let right_width: u16 = right.iter().map(Segment::width).sum();
@@ -265,24 +380,28 @@ fn compose(buf: &mut Vec<u8>, row: u16, cols: u16, left: &[Segment], right: &[Se
         let take = usize::from(left_budget - used);
         let text: String = segment.text.chars().take(take).collect();
         used += text.chars().count() as u16;
-        buf.extend_from_slice(sgr(segment.color, segment.bold).as_bytes());
+        buf.extend_from_slice(
+            sgr(segment.fg, segment.bg.unwrap_or(base_bg), segment.bold).as_bytes(),
+        );
         buf.extend_from_slice(text.as_bytes());
     }
 
     if right_width <= cols {
         render::move_to(buf, row, cols - right_width);
         for segment in right {
-            buf.extend_from_slice(sgr(segment.color, segment.bold).as_bytes());
+            buf.extend_from_slice(
+                sgr(segment.fg, segment.bg.unwrap_or(base_bg), segment.bold).as_bytes(),
+            );
             buf.extend_from_slice(segment.text.as_bytes());
         }
     }
     buf.extend_from_slice(b"\x1b[0m");
 }
 
-/// SGR prefix: reset, optional bold, truecolor fg, mantle bg.
-fn sgr(fg: (u8, u8, u8), bold: bool) -> String {
+/// SGR prefix: reset, optional bold, truecolor fg and bg.
+fn sgr(fg: (u8, u8, u8), bg: (u8, u8, u8), bold: bool) -> String {
     let (r, g, b) = fg;
-    let (br, bg_, bb) = carbon::MANTLE;
+    let (br, bg_, bb) = bg;
     let bold = if bold { "1;" } else { "" };
     format!("\x1b[0;{bold}38;2;{r};{g};{b};48;2;{br};{bg_};{bb}m")
 }
@@ -306,7 +425,7 @@ mod tests {
         let mut buf = Vec::new();
         let mut with_agent = tab("claude", "katu", true);
         with_agent.agent = Some(crate::agents::AgentStatus::Waiting);
-        draw(&mut buf, 29, 120, "s", &[with_agent], None);
+        draw_shugyo(&mut buf, 29, 120, "s", &[with_agent], None);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains('\u{f06a9}'), "robot glyph: {out:?}");
         assert!(out.contains("38;2;171;134;0"), "yellow fg: {out:?}");
@@ -341,7 +460,7 @@ mod tests {
     fn draw_shows_tabs_session_and_truecolor() {
         let mut buf = Vec::new();
         let tabs = [tab("nvim", "katu", true), tab("bash", "~", false)];
-        draw(&mut buf, 29, 120, "backend-api", &tabs, None);
+        draw_shugyo(&mut buf, 29, 120, "backend-api", &tabs, None);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains("katu"), "{out:?}");
         assert!(out.contains("backend-api"), "{out:?}");
@@ -356,8 +475,37 @@ mod tests {
         let tabs: Vec<_> = (0..20)
             .map(|_| tab("bash", "very-long-dir-name", false))
             .collect();
-        draw(&mut buf, 29, 60, "s", &tabs, None);
+        draw_shugyo(&mut buf, 29, 60, "s", &tabs, None);
         // The row is bounded: the right block starts within the 60 cols.
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains("\x1b[30;"), "right block positioned: {out:?}");
+    }
+
+    #[test]
+    fn craftzdog_shows_identity_blocks_and_active_tab_two_tone() {
+        let mut buf = Vec::new();
+        let tabs = [tab("nvim", "katu", true), tab("bash", "docs", false)];
+        draw_craftzdog(&mut buf, 29, 100, "backend-api", 1, 2, &tabs);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains("backend-api:1.2"), "{out:?}");
+        assert!(out.contains(&username()), "{out:?}");
+        assert!(out.contains(&hostname()), "{out:?}");
+        // Active tab: yellow-on-cream index, cream-on-yellow cwd.
+        assert!(out.contains("38;2;181;137;0;48;2;238;232;213"), "{out:?}");
+        assert!(out.contains("38;2;238;232;213;48;2;181;137;0"), "{out:?}");
+        // Inactive tab: plain dim text, no block background.
+        assert!(out.contains("38;2;131;148;150;48;2;0;43;54"), "{out:?}");
+        // No icons, no separators — the source theme has neither.
+        assert!(!out.contains('▕'), "{out:?}");
+    }
+
+    #[test]
+    fn craftzdog_long_tabs_never_overlap_the_right_side() {
+        let mut buf = Vec::new();
+        let tabs: Vec<_> = (0..20)
+            .map(|_| tab("bash", "very-long-directory-name", false))
+            .collect();
+        draw_craftzdog(&mut buf, 29, 60, "s", 1, 1, &tabs);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains("\x1b[30;"), "right block positioned: {out:?}");
     }

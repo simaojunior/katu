@@ -53,7 +53,11 @@ A pane closes when its shell exits; the sibling pane takes over the space.
 
 ## Status line
 
-The default `shugyo` theme is a wezterm-style bar (IBM Carbon dark): window tabs on the left with a per-process Nerd Font icon and the pane's directory, and date, clock, battery, and session name on the right, refreshed every second. It expects a Nerd Font and a truecolor terminal; set `theme = "minimal"` for a plain reverse-video bar that works anywhere.
+Three themes are available:
+
+- `shugyo` (default) — a wezterm-style bar (IBM Carbon dark): window tabs on the left with a per-process Nerd Font icon and the pane's directory, and date, clock, battery, and session name on the right, refreshed every second. Needs a Nerd Font and a truecolor terminal.
+- `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux statusline: `session:window.pane` and username in flat color blocks on the left, window tabs in the middle (the active tab gets a two-tone cream/yellow block), hostname on the right. No icons, no separators — plain truecolor only, no font requirements.
+- `minimal` — a plain reverse-video bar that works on any terminal.
 
 By default the bar appears only when you have more than one window (`status_bar = "auto"`).
 
@@ -103,7 +107,7 @@ Optional TOML file at `~/.config/katu/katu.toml`:
 
 ```toml
 [ui]
-theme = "shugyo"         # shugyo (icons + truecolor) | minimal
+theme = "shugyo"         # shugyo (icons + truecolor) | craftzdog (tmux-style) | minimal
 status_bar = "auto"      # auto | visible | hidden
 
 [ai]

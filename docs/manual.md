@@ -119,7 +119,7 @@ The full file with every default:
 
 ```toml
 [ui]
-theme = "shugyo"        # shugyo (icons + truecolor) | minimal
+theme = "shugyo"        # shugyo | craftzdog | minimal
 status_bar = "auto"     # auto | visible | hidden
 
 [ai]
@@ -163,6 +163,13 @@ The server reads the config at startup, so apply changes with
   window tabs with a per-process Nerd Font icon and the pane's directory
   on the left; date, ticking clock, battery, and session name on the
   right. Needs a Nerd Font and a truecolor terminal.
+- `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux
+  statusline: `session:window.pane` and username in flat color blocks on
+  the left, window tabs in the middle (the active tab gets a two-tone
+  cream/yellow block, inactive tabs are plain dim text), hostname on the
+  right. No icons and no separators between blocks — that's the source
+  theme's actual look, not a missing feature. Needs truecolor only, no
+  Nerd Font.
 - `minimal` — a plain reverse-video bar that works on any terminal.
 
 ### [ui] status_bar

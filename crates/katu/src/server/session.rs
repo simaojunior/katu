@@ -1242,7 +1242,7 @@ impl SessionActor {
                 self.active_window,
                 window.zoomed,
             ),
-            StatusTheme::Shugyo => status::draw(
+            StatusTheme::Shugyo => status::draw_shugyo(
                 buf,
                 row,
                 self.size.0,
@@ -1250,7 +1250,31 @@ impl SessionActor {
                 &self.window_tabs(),
                 self.popup_agent_status(),
             ),
+            StatusTheme::Craftzdog => {
+                let (win, pane) = self.active_location();
+                status::draw_craftzdog(
+                    buf,
+                    row,
+                    self.size.0,
+                    &self.shared.name,
+                    win,
+                    pane,
+                    &self.window_tabs(),
+                )
+            }
         }
+    }
+
+    /// 1-based (window, pane) of the currently focused pane, for the
+    /// `session:window.pane` segment in the craftzdog theme.
+    fn active_location(&self) -> (u32, u32) {
+        let window = &self.windows[self.active_window];
+        let pane = layout::leaves(&window.root)
+            .iter()
+            .position(|&id| id == window.active)
+            .map(|pos| pos as u32 + 1)
+            .unwrap_or(1);
+        (self.active_window as u32 + 1, pane)
     }
 
     /// Status of an AI agent living in the popup (visible or hidden), so
