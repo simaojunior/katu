@@ -2,6 +2,7 @@
 //! and either prints the response or bridges the terminal to a session.
 
 mod attach;
+mod onboarding;
 mod switcher;
 
 use std::io::{IsTerminal, Read, Write};
@@ -40,7 +41,7 @@ pub fn start(name: Option<String>, detached: bool) -> Result<()> {
             _ => bail!("unexpected server response"),
         }
     } else {
-        attach_flow(request)
+        attach_flow(request, false)
     }
 }
 
@@ -48,13 +49,20 @@ pub fn join(name: Option<String>) -> Result<()> {
     if let Some(name) = &name {
         validate_session_name(name)?;
     }
+    // Onboarding only applies to the smart-default form (bare `katu` or
+    // `katu join` with no name) — an explicit `katu join <name>` already
+    // knows exactly what it wants and isn't a first-run scenario.
+    let onboard = name.is_none() && Config::is_first_run();
     let (cols, rows) = terminal_size();
-    attach_flow(Request::Attach {
-        name,
-        cwd: current_dir(),
-        cols,
-        rows,
-    })
+    attach_flow(
+        Request::Attach {
+            name,
+            cwd: current_dir(),
+            cols,
+            rows,
+        },
+        onboard,
+    )
 }
 
 pub fn list() -> Result<()> {
@@ -194,14 +202,17 @@ pub fn ai(window: bool) -> Result<()> {
 
 fn ai_start(name: String) -> Result<()> {
     let (cols, rows) = terminal_size();
-    attach_flow(Request::Start {
-        name,
-        cwd: current_dir(),
-        cols,
-        rows,
-        detached: false,
-        agent: true,
-    })
+    attach_flow(
+        Request::Start {
+            name,
+            cwd: current_dir(),
+            cols,
+            rows,
+            detached: false,
+            agent: true,
+        },
+        false,
+    )
 }
 
 /// Lists AI agents running inside katu sessions; `--pick` opens fzf and
@@ -385,7 +396,10 @@ pub fn command(command: SessionCommand) -> Result<()> {
 }
 
 /// Sends an attach-style request and bridges the terminal on success.
-fn attach_flow(request: Request) -> Result<()> {
+/// `onboard` shows the first-run banner right before bridging — only
+/// once we know the attach actually succeeded, so it never fires on a
+/// nested-session or non-interactive bail below.
+fn attach_flow(request: Request, onboard: bool) -> Result<()> {
     if std::env::var_os(ENV_SESSION).is_some() {
         bail!(
             "already inside a katu session; press alt+s to switch (config: \
@@ -398,7 +412,12 @@ fn attach_flow(request: Request) -> Result<()> {
     let mut stream = connect_or_spawn()?;
     send_request(&mut stream, &request)?;
     match read_response(&mut stream)? {
-        Response::Attached { name, created: _ } => attach::bridge(stream, &name),
+        Response::Attached { name, created } => {
+            if onboard {
+                onboarding::show(&name, created);
+            }
+            attach::bridge(stream, &name)
+        }
         Response::Error { message } => bail!(message),
         _ => bail!("unexpected server response"),
     }

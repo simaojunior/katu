@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub ui: UiConfig,
@@ -12,7 +12,7 @@ pub struct Config {
     pub bindings: Bindings,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub theme: String,
@@ -32,7 +32,7 @@ impl Default for UiConfig {
 
 /// Status line visibility. `auto` keeps the clean single-window view but
 /// shows window tabs as soon as there is more than one window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusBar {
     #[default]
@@ -41,7 +41,7 @@ pub enum StatusBar {
     Hidden,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
     pub context_directory: String,
@@ -75,7 +75,7 @@ impl Default for AiConfig {
 /// the prefix) or `alt + <key>` (a direct Alt chord, wezterm-style). Case
 /// matters for Alt keys: `alt + H` means Alt+Shift+h. Alt `[`, `]`, and
 /// `O` are reserved by terminal escape sequences and cannot be bound.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bindings {
     pub prefix: String,
@@ -158,6 +158,11 @@ pub enum ConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error("failed to write {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl Config {
@@ -184,6 +189,37 @@ impl Config {
             source,
         })?;
         toml::from_str(&raw).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// True the first time `katu` ever runs: no `$KATU_CONFIG` override
+    /// and no file at the default path yet. An explicit `$KATU_CONFIG`
+    /// always counts as "already configured," even pointing at a path
+    /// that doesn't exist yet — it's a deliberate override, not a fresh
+    /// install, and treating it as one would write a stray default file
+    /// at the *default* path alongside whatever `$KATU_CONFIG` points to.
+    pub fn is_first_run() -> bool {
+        std::env::var_os("KATU_CONFIG").is_none()
+            && Self::default_path().is_some_and(|path| !path.exists())
+    }
+
+    /// Writes the default config to `path` (creating parent directories
+    /// as needed), so a fresh install has something real to edit or
+    /// version immediately instead of invisible in-memory defaults.
+    pub fn write_default(path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+                path: path.to_owned(),
+                source,
+            })?;
+        }
+        let body = toml::to_string_pretty(&Self::default())
+            .expect("Config::default() always serializes");
+        let contents =
+            format!("# Katu configuration — see docs/manual.md for every option.\n\n{body}");
+        std::fs::write(path, contents).map_err(|source| ConfigError::Write {
             path: path.to_owned(),
             source,
         })
@@ -254,6 +290,16 @@ mod tests {
         assert_eq!(config.ui.theme, "dark");
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.bindings, Bindings::default());
+    }
+
+    #[test]
+    fn write_default_round_trips_and_creates_parent_dirs() {
+        let dir = std::env::temp_dir().join(format!("katu-config-test-{}", std::process::id()));
+        let path = dir.join("nested").join("katu.toml");
+        Config::write_default(&path).unwrap();
+        let loaded = Config::load_from(&path).unwrap();
+        assert_eq!(loaded, Config::default());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

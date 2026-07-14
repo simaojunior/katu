@@ -7,6 +7,16 @@ Complete reference for katu's commands, keybindings, and configuration.
 Running `katu` with no command attaches to the most recently used session,
 creating `main` if none exists.
 
+**First run:** if no `katu.toml` exists yet, that first bare `katu` (or
+`katu join` with no name) writes one to the default path with well-defined
+defaults, prints three brief lines confirming it, and attaches into the
+new `main` session — no setup wizard, no tutorial. Anything else (a
+config already exists, a non-interactive invocation, an already-nested
+session) behaves exactly as described below with no extra output.
+`katu --help`/`-h` prints a short command map rather than the full
+generated help shown below; `katu <command> --help` (e.g. `katu start
+--help`) is unaffected.
+
 | Command | What it does |
 | --- | --- |
 | `katu` | Attach to the last session, or create `main` |

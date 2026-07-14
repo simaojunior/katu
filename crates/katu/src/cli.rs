@@ -1,6 +1,9 @@
+use std::io::IsTerminal;
+
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
+use katu_core::config::Config;
 use katu_core::protocol::SessionCommand;
 
 use crate::{client, server};
@@ -98,6 +101,24 @@ pub enum WindowCommand {
 }
 
 pub fn run() -> Result<()> {
+    // Intercepted before clap ever sees them: only the exact bare forms,
+    // so `katu start --help` etc. still get clap's normal, complete
+    // per-subcommand help untouched.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 {
+        match args[0].as_str() {
+            "--version" | "-V" => {
+                print_version();
+                return Ok(());
+            }
+            "--help" | "-h" | "help" => {
+                print_short_help();
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
     let cli = Cli::parse();
     match cli.command {
         None => client::join(None),
@@ -126,6 +147,43 @@ pub fn run() -> Result<()> {
         }) => client::command(SessionCommand::NewWindow),
         Some(Command::Server) => server::run(),
     }
+}
+
+/// `katu 0.1.0` on its own line, always — anything scripted against
+/// `katu --version` keeps working unchanged. The brand tagline is a
+/// second line, and only when it won't land in a pipe.
+fn print_version() {
+    println!("katu {}", env!("CARGO_PKG_VERSION"));
+    if std::io::stdout().is_terminal() {
+        println!(
+            "\x1b[38;2;200;90;60m>_\x1b[0m \x1b[38;2;229;223;211mTupi-Guarani for \"good, proper, well made\"\x1b[0m"
+        );
+    }
+}
+
+/// A short semantic map instead of clap's full generated help — the
+/// complete reference lives in docs/manual.md; `katu <command> --help`
+/// still gives clap's normal, complete help for that one command.
+fn print_short_help() {
+    let config_path = Config::default_path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "~/.config/katu/katu.toml".to_string());
+    println!("Usage: katu <command> [options]");
+    println!();
+    println!("Main commands:");
+    println!("  start [name]   Create a new session and attach to it");
+    println!("  join  [name]   Attach to an existing session");
+    println!("  list           List sessions and their AI context state");
+    println!("  stop  [name]   Kill a session, or everything with --all");
+    println!();
+    println!("Default bindings (inside a session):");
+    println!(r"  alt + \          Split vertically");
+    println!("  alt + -          Split horizontally");
+    println!("  alt + n          New window");
+    println!("  ctrl+space, d    Detach");
+    println!();
+    println!("Edit {config_path} to customize keybindings and themes.");
+    println!("Run `katu <command> --help` for full options, or see docs/manual.md.");
 }
 
 #[cfg(test)]

@@ -12,6 +12,10 @@ Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `l
 
 ## Quick start
 
+The very first `katu` you ever run writes a default `katu.toml`, prints
+three lines confirming it, and drops you straight into a `main` session —
+no setup wizard. Every run after that is just this:
+
 ```sh
 katu                     # attach to the last session, or create "main"
 katu start api           # create and attach to session "api"

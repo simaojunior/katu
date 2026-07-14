@@ -52,6 +52,8 @@ To reduce onboarding friction, the base `katu` command acts intelligently:
 2. If active sessions exist, it automatically attaches to the most recently used one.
 3. If no sessions exist, it silently creates a default session (e.g., `main`) and attaches immediately.
 
+**First run:** *zero friction, not a wizard.* The very first time `katu` (or `katu join`, no name) runs and no `katu.toml` exists yet, it writes one — with well-defined, well-commented defaults — to the default path before doing anything else, so declarative dotfile setups (NixOS/Home Manager, §5.1) have a real, static path to version immediately, with no interactive step to script around. It then prints three short lines (in the brand palette, §1) confirming what just happened, holds for under a second, and attaches straight into the new `main` session — no menus, no tutorial. Non-interactive invocations, nested sessions, and any run where a config already exists skip this entirely and behave exactly as before.
+
 ### 4.3. AI Context Synchronization (Context Injector)
 Katu treats AI context as a first-class citizen by mapping it to the workspace state, but delegates the actual AI execution to external binaries (e.g., `claude-cli`).
 
@@ -173,3 +175,4 @@ split_horizontal = "alt + -"
 | 1.8 | 2026-07-18 | Adds agent-aware `katu resurrect` (`[ai] resume_flag`, e.g. `--continue` for Claude Code): restored agent windows come back running the AI command again rather than a plain shell, and resume the actual conversation for the pane's restored directory when `resume_flag` is set. Off by default, since an unrecognized flag can stop an arbitrary configured AI command from starting at all. |
 | 1.9 | 2026-07-19 | Introduces the project's brand identity: the name's Tupi-Guarani etymology (§1) and a logo. |
 | 1.10 | 2026-07-19 | Adds a `katu` status line theme built from the brand palette (§1, §4.6) — now the default, with `shugyo` demoted to an alternate built-in theme sharing the same layout. |
+| 1.11 | 2026-07-19 | Adds first-run onboarding (§4.2): a fresh install writes `katu.toml` to disk and prints a brief brand-colored confirmation before attaching, instead of silent in-memory defaults. Also replaces `katu --help`'s auto-generated output with a short semantic command map (full reference stays in docs/manual.md; `katu <command> --help` is unaffected) and adds a one-line brand tagline to `katu --version` when run interactively. |
