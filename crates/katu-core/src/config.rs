@@ -51,6 +51,13 @@ pub struct AiConfig {
     /// "waiting for you" — the status you'd otherwise only see by looking
     /// at the status bar.
     pub notify: bool,
+    /// Appended to `command` when `katu resurrect` restores an agent
+    /// window/popup, e.g. `"--continue"` for Claude Code to resume the
+    /// most recent conversation for the pane's restored cwd. Empty (the
+    /// default) restores agent panes as fresh instances, same as before —
+    /// an unrecognized flag can make an arbitrary configured AI command
+    /// fail to start, so this opts in rather than guessing.
+    pub resume_flag: String,
 }
 
 impl Default for AiConfig {
@@ -59,6 +66,7 @@ impl Default for AiConfig {
             context_directory: "~/.katu/ai-contexts/".into(),
             command: "claude".into(),
             notify: true,
+            resume_flag: String::new(),
         }
     }
 }
@@ -208,6 +216,7 @@ mod tests {
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert!(config.ai.notify);
+        assert_eq!(config.ai.resume_flag, "");
         assert_eq!(config.bindings.prefix, "ctrl+space");
         assert_eq!(config.bindings.split_vertical, r"alt + \");
         assert_eq!(config.bindings.window_new, "alt + n");

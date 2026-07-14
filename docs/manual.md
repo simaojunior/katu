@@ -34,13 +34,20 @@ creating `main` if none exists.
 session's windows and splits — with each pane's working directory — to
 `~/.katu/sessions.json` before the daemon exits. Run `katu resurrect`
 afterward to recreate them: same windows, same splits, same directories,
-fresh shells (no scrollback, foreground command, popup, or zoom state is
-kept — v1 is deliberately minimal). Sessions already running under a saved
-name are skipped and reported, so running it again is always safe. Only a
-*clean* shutdown saves anything; a crash isn't covered. AI context needs no
-extra handling — context files are keyed by session name alone, so a
-resurrected session reconnects to its existing `$KATU_AI_CONTEXT`
-automatically.
+fresh shells (no scrollback, popup, or zoom state is kept — v1 is
+deliberately minimal). Sessions already running under a saved name are
+skipped and reported, so running it again is always safe. Only a *clean*
+shutdown saves anything; a crash isn't covered. AI context needs no extra
+handling — context files are keyed by session name alone, so a resurrected
+session reconnects to its existing `$KATU_AI_CONTEXT` automatically.
+
+A window that was running the AI command (`katu ai --window`/`prefix + a`
+in window form) is restored as an agent window again, not downgraded to a
+plain shell. If `[ai] resume_flag` is set (e.g. `"--continue"` for Claude
+Code), it's appended so the agent resumes its actual conversation for the
+pane's restored directory instead of starting fresh — off by default,
+since an unrecognized flag could stop an arbitrary configured `[ai]
+command` from starting at all.
 
 ## Popups
 
@@ -199,6 +206,7 @@ status_bar = "auto"     # auto | visible | hidden
 context_directory = "~/.katu/ai-contexts/"
 command = "claude"      # launched by `katu ai` and prefix + a
 notify = true           # OSC 9 notification when an agent starts waiting on you
+resume_flag = ""        # e.g. "--continue" to resume agent panes on `katu resurrect`
 
 [bindings]
 prefix = "ctrl+space"
@@ -271,6 +279,12 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   agent transitions to waiting for you. Needs a terminal that supports
   OSC 9 (iTerm2, wezterm, kitty, foot); unsupported terminals just ignore
   it, so this is safe to leave on.
+- `resume_flag` (default `""`, off) — appended to `command` when `katu
+  resurrect` restores an agent window/popup, e.g. `"--continue"` for
+  Claude Code to resume the most recent conversation for the pane's
+  restored directory. Left empty, restored agent panes start fresh — an
+  unrecognized flag can stop an arbitrary configured AI command from
+  starting at all, so this is opt-in rather than assumed.
 
 ## Status line anatomy (shugyo)
 

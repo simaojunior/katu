@@ -293,7 +293,7 @@ pub fn spawn(
     };
     let area = actor.pane_area();
     let program = agent_first.then(|| actor.ai_command.clone());
-    let first = actor.spawn_pane(area, cwd, program.as_deref())?;
+    let first = actor.spawn_pane(area, cwd, program.as_deref(), agent_first)?;
     actor.windows.push(Window {
         root: Node::Leaf(first),
         active: first,
@@ -318,6 +318,7 @@ pub fn restore(
     theme: StatusTheme,
     ai_command: String,
     notify: bool,
+    resume_flag: &str,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
 ) -> Result<SessionHandle> {
     let name = snapshot.name;
@@ -364,7 +365,7 @@ pub fn restore(
 
     for window_snapshot in &snapshot.windows {
         let area = actor.pane_area();
-        let root = actor.spawn_node(&window_snapshot.root, area)?;
+        let root = actor.spawn_node(&window_snapshot.root, area, resume_flag)?;
         let active = layout::leaves(&root)[0];
         actor.windows.push(Window {
             root,
@@ -375,7 +376,7 @@ pub fn restore(
     if actor.windows.is_empty() {
         let area = actor.pane_area();
         let cwd = actor.default_cwd.clone();
-        let first = actor.spawn_pane(area, &cwd, None)?;
+        let first = actor.spawn_pane(area, &cwd, None, false)?;
         actor.windows.push(Window {
             root: Node::Leaf(first),
             active: first,
@@ -499,6 +500,10 @@ struct Pane {
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     queries: QueryScanner,
+    /// Whether this pane was spawned running the configured AI command,
+    /// so a saved snapshot (`katu resurrect`) can restore it as an agent
+    /// pane again rather than a plain shell.
+    is_agent: bool,
 }
 
 impl Pane {
@@ -818,7 +823,9 @@ impl SessionActor {
                     .windows
                     .iter()
                     .map(|window| WindowSnapshot {
-                        root: persist::from_layout_node(&window.root, &|id| self.pane_cwd(id)),
+                        root: persist::from_layout_node(&window.root, &|id| {
+                            (self.pane_cwd(id), self.pane_is_agent(id))
+                        }),
                     })
                     .collect();
                 let _ = reply.send(SessionSnapshot {
@@ -880,10 +887,10 @@ impl SessionActor {
         match command {
             SessionCommand::SplitVertical => self.split(SplitDir::Vertical, plan),
             SessionCommand::SplitHorizontal => self.split(SplitDir::Horizontal, plan),
-            SessionCommand::NewWindow => self.open_window(None, plan),
+            SessionCommand::NewWindow => self.open_window(None, false, plan),
             SessionCommand::NewAgentWindow => {
                 let program = self.ai_command.clone();
-                self.open_window(Some(program), plan);
+                self.open_window(Some(program), true, plan);
             }
             SessionCommand::TogglePopup => self.toggle_popup(PopupKind::Shell, plan),
             SessionCommand::ToggleAgentPopup => self.toggle_popup(PopupKind::Agent, plan),
@@ -1052,7 +1059,7 @@ impl SessionActor {
                     .unwrap_or_else(|_| "katu agents --pick".to_string()),
             ),
         };
-        match self.spawn_pane(rect, &cwd, program.as_deref()) {
+        match self.spawn_pane(rect, &cwd, program.as_deref(), kind == PopupKind::Agent) {
             Ok(pane) => {
                 self.popups.insert(
                     kind,
@@ -1096,10 +1103,10 @@ impl SessionActor {
 
     /// Opens a new window running `program` (or the shell) in the working
     /// directory of the current pane.
-    fn open_window(&mut self, program: Option<String>, plan: &mut RenderPlan) {
+    fn open_window(&mut self, program: Option<String>, is_agent: bool, plan: &mut RenderPlan) {
         let cwd = self.pane_cwd(self.windows[self.active_window].active);
         let area = self.pane_area();
-        match self.spawn_pane(area, &cwd, program.as_deref()) {
+        match self.spawn_pane(area, &cwd, program.as_deref(), is_agent) {
             Ok(id) => {
                 self.windows.push(Window {
                     root: Node::Leaf(id),
@@ -1389,7 +1396,7 @@ impl SessionActor {
             return;
         }
         let cwd = self.pane_cwd(target);
-        match self.spawn_pane(rect, &cwd, None) {
+        match self.spawn_pane(rect, &cwd, None, false) {
             Ok(new_pane) => {
                 let window = &mut self.windows[self.active_window];
                 layout::split_leaf(&mut window.root, target, dir, new_pane);
@@ -1470,7 +1477,13 @@ impl SessionActor {
 
     /// Spawns a pane running `program` (whitespace-split command line) or
     /// the user's shell.
-    fn spawn_pane(&mut self, rect: Rect, cwd: &str, program: Option<&str>) -> Result<PaneId> {
+    fn spawn_pane(
+        &mut self,
+        rect: Rect,
+        cwd: &str,
+        program: Option<&str>,
+        is_agent: bool,
+    ) -> Result<PaneId> {
         let id = self.next_pane_id;
         self.next_pane_id += 1;
 
@@ -1573,18 +1586,39 @@ impl SessionActor {
                 killer,
                 pid,
                 queries: QueryScanner::default(),
+                is_agent,
             },
         );
         Ok(id)
     }
 
+    /// Whether the pane was spawned running the AI command, for
+    /// `katu resurrect` to restore it as an agent pane again.
+    fn pane_is_agent(&self, id: PaneId) -> bool {
+        self.panes.get(&id).is_some_and(|pane| pane.is_agent)
+    }
+
     /// Rebuilds a layout subtree from a snapshot, spawning one real pane
     /// per leaf. `rect` only sizes each pane's initial PTY — `restore()`
     /// calls `relayout()` once every window is built, which resizes
-    /// everything to its real position in the finished tree.
-    fn spawn_node(&mut self, snapshot: &NodeSnapshot, rect: Rect) -> Result<Node> {
+    /// everything to its real position in the finished tree. An agent
+    /// leaf always comes back running the AI command (never silently
+    /// downgraded to a plain shell); `resume_flag`, if configured, is
+    /// appended so e.g. Claude Code's `--continue` resumes the most
+    /// recent conversation for the leaf's restored cwd.
+    fn spawn_node(&mut self, snapshot: &NodeSnapshot, rect: Rect, resume_flag: &str) -> Result<Node> {
         match snapshot {
-            NodeSnapshot::Leaf { cwd } => Ok(Node::Leaf(self.spawn_pane(rect, cwd, None)?)),
+            NodeSnapshot::Leaf { cwd, agent } => {
+                let program = agent.then(|| {
+                    if resume_flag.is_empty() {
+                        self.ai_command.clone()
+                    } else {
+                        format!("{} {resume_flag}", self.ai_command)
+                    }
+                });
+                let id = self.spawn_pane(rect, cwd, program.as_deref(), *agent)?;
+                Ok(Node::Leaf(id))
+            }
             NodeSnapshot::Split {
                 dir,
                 ratio,
@@ -1593,8 +1627,8 @@ impl SessionActor {
             } => Ok(Node::Split {
                 dir: *dir,
                 ratio: *ratio,
-                first: Box::new(self.spawn_node(first, rect)?),
-                second: Box::new(self.spawn_node(second, rect)?),
+                first: Box::new(self.spawn_node(first, rect, resume_flag)?),
+                second: Box::new(self.spawn_node(second, rect, resume_flag)?),
             }),
         }
     }

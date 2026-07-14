@@ -397,6 +397,7 @@ async fn resurrect_sessions(state: &Arc<State>, cols: u16, rows: u16) -> Respons
             status::StatusTheme::from_name(&config.ui.theme),
             config.ai.command.clone(),
             config.ai.notify,
+            &config.ai.resume_flag,
             state.exit_tx.clone(),
         ) {
             Ok(handle) => {

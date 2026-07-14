@@ -65,8 +65,10 @@ A pane closes when its shell exits; the sibling pane takes over the space.
 session's windows and splits — with each pane's working directory — to
 `~/.katu/sessions.json` before it exits. Run `katu resurrect` afterward
 (it starts the server if needed) to recreate them: same windows, same
-splits, same directories, fresh shells. Sessions already running under a
-saved name are left alone, so running it again is always safe.
+splits, same directories, fresh shells — agent windows come back running
+the AI command again rather than a plain shell, and resume the actual
+conversation if `[ai] resume_flag` is set. Sessions already running under
+a saved name are left alone, so running it again is always safe.
 
 This is v1 and deliberately minimal: no scrollback, no popup state, no
 zoom, and no autosave — only a clean shutdown saves anything, so a crash
@@ -133,6 +135,8 @@ katu agents --pick   # fzf picker; enter jumps to the agent's pane
 
 When an agent transitions to waiting for you, katu also sends an OSC 9 terminal notification (`[ai] notify`, on by default) — so you don't have to keep glancing at the bar to know an agent anywhere in the session needs attention. Needs a terminal that supports OSC 9 (iTerm2, wezterm, kitty, and foot do); unsupported terminals just ignore it.
 
+`katu resurrect` (see [Persistence](#persistence)) restores an agent window as an agent again, not a plain shell. Set `[ai] resume_flag` (e.g. `"--continue"` for Claude Code) to also resume the actual conversation for that pane's restored directory — off by default, since an unrecognized flag could stop an arbitrary configured `[ai] command` from starting at all.
+
 ## Configuration
 
 Optional TOML file at `~/.config/katu/katu.toml`:
@@ -146,6 +150,7 @@ status_bar = "auto"      # auto | visible | hidden
 context_directory = "~/.katu/ai-contexts/"
 command = "claude"             # launched by `katu ai` and prefix + a
 notify = true                  # OSC 9 notification when an agent starts waiting on you
+resume_flag = ""                # e.g. "--continue" to resume agent panes on `katu resurrect`
 
 [bindings]
 prefix = "ctrl+space"

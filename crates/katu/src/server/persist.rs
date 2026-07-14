@@ -32,6 +32,11 @@ pub struct WindowSnapshot {
 pub enum NodeSnapshot {
     Leaf {
         cwd: String,
+        /// Whether this pane was running the AI command, so restore can
+        /// bring it back as an agent pane rather than a plain shell.
+        /// Defaults to `false` for snapshots saved before this existed.
+        #[serde(default)]
+        agent: bool,
     },
     Split {
         dir: SplitDir,
@@ -73,14 +78,18 @@ pub fn load(path: &Path) -> Snapshot {
         .unwrap_or_default()
 }
 
-/// Pure conversion from a live layout tree to its persisted shape; `cwd`
-/// resolves a pane id to its working directory (typically `pane_cwd()`).
+/// Pure conversion from a live layout tree to its persisted shape;
+/// `leaf_info` resolves a pane id to its (working directory, was-an-agent)
+/// state (typically `pane_cwd()`/`pane_is_agent()`).
 pub fn from_layout_node(
     node: &layout::Node,
-    cwd: &impl Fn(layout::PaneId) -> String,
+    leaf_info: &impl Fn(layout::PaneId) -> (String, bool),
 ) -> NodeSnapshot {
     match node {
-        layout::Node::Leaf(id) => NodeSnapshot::Leaf { cwd: cwd(*id) },
+        layout::Node::Leaf(id) => {
+            let (cwd, agent) = leaf_info(*id);
+            NodeSnapshot::Leaf { cwd, agent }
+        }
         layout::Node::Split {
             dir,
             ratio,
@@ -89,8 +98,8 @@ pub fn from_layout_node(
         } => NodeSnapshot::Split {
             dir: *dir,
             ratio: *ratio,
-            first: Box::new(from_layout_node(first, cwd)),
-            second: Box::new(from_layout_node(second, cwd)),
+            first: Box::new(from_layout_node(first, leaf_info)),
+            second: Box::new(from_layout_node(second, leaf_info)),
         },
     }
 }
@@ -114,9 +123,11 @@ mod tests {
                     ratio: 50,
                     first: Box::new(NodeSnapshot::Leaf {
                         cwd: "/home/x".to_string(),
+                        agent: false,
                     }),
                     second: Box::new(NodeSnapshot::Leaf {
                         cwd: "/tmp".to_string(),
+                        agent: true,
                     }),
                 },
             }],
@@ -151,10 +162,10 @@ mod tests {
     }
 
     #[test]
-    fn from_layout_node_captures_cwd_per_leaf() {
+    fn from_layout_node_captures_cwd_and_agent_per_leaf() {
         let mut root = layout::Node::Leaf(1);
         layout::split_leaf(&mut root, 1, SplitDir::Horizontal, 2);
-        let snapshot = from_layout_node(&root, &|id| format!("/pane/{id}"));
+        let snapshot = from_layout_node(&root, &|id| (format!("/pane/{id}"), id == 2));
         let NodeSnapshot::Split {
             dir, first, second, ..
         } = snapshot
@@ -162,7 +173,19 @@ mod tests {
             panic!("expected split");
         };
         assert_eq!(dir, SplitDir::Horizontal);
-        assert!(matches!(*first, NodeSnapshot::Leaf { cwd } if cwd == "/pane/1"));
-        assert!(matches!(*second, NodeSnapshot::Leaf { cwd } if cwd == "/pane/2"));
+        assert!(
+            matches!(*first, NodeSnapshot::Leaf { ref cwd, agent } if cwd == "/pane/1" && !agent)
+        );
+        assert!(
+            matches!(*second, NodeSnapshot::Leaf { ref cwd, agent } if cwd == "/pane/2" && agent)
+        );
+    }
+
+    #[test]
+    fn leaf_agent_field_defaults_to_false_for_old_snapshots() {
+        // Snapshots saved before `agent` existed have no such key.
+        let json = r#"{"kind":"leaf","cwd":"/tmp"}"#;
+        let node: NodeSnapshot = serde_json::from_str(json).unwrap();
+        assert!(matches!(node, NodeSnapshot::Leaf { agent, .. } if !agent));
     }
 }
