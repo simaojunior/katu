@@ -114,6 +114,23 @@ pub fn reload() -> Result<()> {
     }
 }
 
+/// Recreates every session saved at the last clean shutdown. Starts the
+/// server if it isn't already running — that's the whole point, since
+/// resurrecting only ever matters after the server itself is gone.
+pub fn resurrect() -> Result<()> {
+    let mut stream = connect_or_spawn()?;
+    let (cols, rows) = terminal_size();
+    send_request(&mut stream, &Request::Resurrect { cols, rows })?;
+    match read_response(&mut stream)? {
+        Response::Ok { message } => {
+            println!("{message}");
+            Ok(())
+        }
+        Response::Error { message } => bail!(message),
+        _ => bail!("unexpected server response"),
+    }
+}
+
 pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
     let name = session
         .or_else(|| std::env::var(ENV_SESSION).ok())

@@ -4,6 +4,7 @@
 //! automatically when the last session ends.
 
 mod layout;
+mod persist;
 mod render;
 mod session;
 mod status;
@@ -144,8 +145,18 @@ async fn serve() -> Result<()> {
         let mut map = state.sessions.lock().expect("sessions lock poisoned");
         map.drain().map(|(_, handle)| handle).collect()
     };
+    let mut snapshots = Vec::with_capacity(sessions.len());
     for handle in &sessions {
+        // Snapshot before kill: the request/reply round-trips through the
+        // actor's FIFO message queue, so it's always answered before the
+        // Kill sent right after.
+        if let Some(snapshot) = handle.snapshot().await {
+            snapshots.push(snapshot);
+        }
         handle.kill();
+    }
+    if let Err(err) = persist::save(&persist::path(), snapshots) {
+        warn!(%err, "failed to save session snapshot");
     }
     let _ = std::fs::remove_file(&socket);
     info!("katu server stopped");
@@ -192,6 +203,10 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
         }
         Request::Reload => {
             let response = reload_config(&state);
+            respond(&mut writer, &response).await
+        }
+        Request::Resurrect { cols, rows } => {
+            let response = resurrect_sessions(&state, cols, rows).await;
             respond(&mut writer, &response).await
         }
         Request::Panes => {
@@ -348,6 +363,60 @@ fn reload_config(state: &Arc<State>) -> Response {
     Response::Ok {
         message: format!("config reloaded ({} session(s) updated)", handles.len()),
     }
+}
+
+/// Recreates every session saved at the last clean shutdown. Sessions
+/// already running under the same name are left untouched and reported
+/// separately, so re-running `katu resurrect` is always safe.
+async fn resurrect_sessions(state: &Arc<State>, cols: u16, rows: u16) -> Response {
+    let snapshot = persist::load(&persist::path());
+    if snapshot.sessions.is_empty() {
+        return Response::Ok {
+            message: "no saved sessions to resurrect".to_string(),
+        };
+    }
+    let config = state.config();
+    let mut restored = Vec::new();
+    let mut skipped = Vec::new();
+    for session_snapshot in snapshot.sessions {
+        let name = session_snapshot.name.clone();
+        if lookup(state, &name).is_some() {
+            skipped.push(name);
+            continue;
+        }
+        let id = state.next_session_id.fetch_add(1, Ordering::SeqCst);
+        match session::restore(
+            id,
+            session_snapshot,
+            cols,
+            rows,
+            &config.ai_context_dir(),
+            config.ui.status_bar,
+            status::StatusTheme::from_name(&config.ui.theme),
+            config.ai.command.clone(),
+            state.exit_tx.clone(),
+        ) {
+            Ok(handle) => {
+                state
+                    .sessions
+                    .lock()
+                    .expect("sessions lock poisoned")
+                    .insert(name.clone(), handle);
+                restored.push(name);
+            }
+            Err(err) => warn!(%name, %err, "failed to restore session"),
+        }
+    }
+    info!(restored = restored.len(), skipped = skipped.len(), "sessions resurrected");
+    let mut message = format!("resurrected {} session(s)", restored.len());
+    if !skipped.is_empty() {
+        message.push_str(&format!(
+            "; {} already running: {}",
+            skipped.len(),
+            skipped.join(", ")
+        ));
+    }
+    Response::Ok { message }
 }
 
 fn create_session(

@@ -58,6 +58,12 @@ pub enum Request {
     /// Re-read `katu.toml` into the running server. A malformed file is
     /// rejected without touching the previous config or any session.
     Reload,
+    /// Recreates every session saved at the last clean shutdown; sessions
+    /// already running under the same name are left untouched.
+    Resurrect {
+        cols: u16,
+        rows: u16,
+    },
 }
 
 /// Workspace commands, sent either as a [`Request::Command`] from the CLI
@@ -214,7 +220,11 @@ mod tests {
 
     #[test]
     fn reload_and_panes_roundtrip() {
-        for req in [Request::Reload, Request::Panes] {
+        for req in [
+            Request::Reload,
+            Request::Panes,
+            Request::Resurrect { cols: 80, rows: 24 },
+        ] {
             let json = serde_json::to_string(&req).unwrap();
             assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
         }

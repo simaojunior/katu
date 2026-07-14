@@ -58,6 +58,9 @@ pub enum Command {
     },
     /// Re-read katu.toml into the running server without restarting sessions
     Reload,
+    /// Recreate sessions saved at the last clean shutdown (starts the
+    /// server if it isn't running)
+    Resurrect,
     /// Print a shell completion script, e.g. `katu completions fish > ~/.config/fish/completions/katu.fish`
     Completions { shell: Shell },
     /// Print a pane's scrollback, e.g. `katu capture | claude "explain this error"`
@@ -105,6 +108,7 @@ pub fn run() -> Result<()> {
         Some(Command::Ai { window }) => client::ai(window),
         Some(Command::Agents { pick }) => client::agents(pick),
         Some(Command::Reload) => client::reload(),
+        Some(Command::Resurrect) => client::resurrect(),
         Some(Command::Completions { shell }) => {
             let mut cmd = Cli::command();
             let name = cmd.get_name().to_string();

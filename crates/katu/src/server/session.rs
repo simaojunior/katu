@@ -22,6 +22,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info, warn};
 
 use super::layout::{self, Node, PaneId, Rect, Removed, SplitDir};
+use super::persist::{self, NodeSnapshot, SessionSnapshot, WindowSnapshot};
 use super::render;
 use super::status::{self, StatusTheme};
 
@@ -74,6 +75,11 @@ pub enum SessionMsg {
     /// Every pane as (window, pane, shell pid), both indices 1-based.
     Panes {
         reply: oneshot::Sender<Vec<(u32, u32, Option<u32>)>>,
+    },
+    /// A snapshot of this session's windows/splits/pane cwds, for
+    /// `katu resurrect`.
+    Snapshot {
+        reply: oneshot::Sender<SessionSnapshot>,
     },
     /// Applies a `katu reload`d config to this already-running session.
     ConfigChanged {
@@ -155,6 +161,14 @@ impl SessionHandle {
             return Vec::new();
         }
         rx.await.unwrap_or_default()
+    }
+
+    /// A snapshot of this session's windows/splits/pane cwds, for
+    /// `katu resurrect`. `None` once the session has already ended.
+    pub async fn snapshot(&self) -> Option<SessionSnapshot> {
+        let (reply, rx) = oneshot::channel();
+        self.msg_tx.send(SessionMsg::Snapshot { reply }).ok()?;
+        rx.await.ok()
     }
 
     pub fn client_attached(&self) {
@@ -249,6 +263,88 @@ pub fn spawn(
         active: first,
         zoomed: false,
     });
+    tokio::spawn(actor.run(msg_rx));
+
+    Ok(SessionHandle { shared, msg_tx })
+}
+
+/// Recreates a session from a saved [`SessionSnapshot`] (`katu resurrect`):
+/// spawns one real pane per leaf via the same [`SessionActor::spawn_pane`]
+/// used by live splits, then rebuilds the window/split tree around them.
+#[allow(clippy::too_many_arguments)]
+pub fn restore(
+    id: u64,
+    snapshot: SessionSnapshot,
+    cols: u16,
+    rows: u16,
+    ai_context_dir: &Path,
+    status_bar: StatusBar,
+    theme: StatusTheme,
+    ai_command: String,
+    exit_tx: mpsc::UnboundedSender<(String, u64)>,
+) -> Result<SessionHandle> {
+    let name = snapshot.name;
+    let ai_context_path = ai_context_dir.join(format!("{name}.json"));
+    ensure_private_file(&ai_context_path)?;
+
+    let now = timefmt::now_unix();
+    let shared = Arc::new(SharedMeta {
+        id,
+        name: name.clone(),
+        created_unix: now,
+        ai_context_path,
+        last_activity_unix: AtomicU64::new(now),
+        attached_clients: AtomicU32::new(0),
+        windows: AtomicU32::new(0),
+    });
+
+    let (msg_tx, msg_rx) = mpsc::unbounded_channel();
+    let (output_tx, _) = broadcast::channel(OUTPUT_CHANNEL_CAPACITY);
+    // Only relevant if a *future* split's /proc lookup fails; restored
+    // leaves already carry their own explicit cwd.
+    let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    let mut actor = SessionActor {
+        shared: Arc::clone(&shared),
+        status_bar,
+        theme,
+        shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()),
+        ai_command,
+        default_cwd,
+        size: clamp_size(cols, rows),
+        windows: Vec::new(),
+        active_window: 0,
+        panes: HashMap::new(),
+        next_pane_id: 1,
+        scroll: None,
+        popups: HashMap::new(),
+        popup_restore: None,
+        output_tx,
+        msg_tx: msg_tx.clone(),
+        exit_tx,
+    };
+
+    for window_snapshot in &snapshot.windows {
+        let area = actor.pane_area();
+        let root = actor.spawn_node(&window_snapshot.root, area)?;
+        let active = layout::leaves(&root)[0];
+        actor.windows.push(Window {
+            root,
+            active,
+            zoomed: false,
+        });
+    }
+    if actor.windows.is_empty() {
+        let area = actor.pane_area();
+        let cwd = actor.default_cwd.clone();
+        let first = actor.spawn_pane(area, &cwd, None)?;
+        actor.windows.push(Window {
+            root: Node::Leaf(first),
+            active: first,
+            zoomed: false,
+        });
+    }
+    actor.sync_window_count();
+    actor.relayout();
     tokio::spawn(actor.run(msg_rx));
 
     Ok(SessionHandle { shared, msg_tx })
@@ -555,6 +651,19 @@ impl SessionActor {
                     }
                 }
                 let _ = reply.send(panes);
+            }
+            SessionMsg::Snapshot { reply } => {
+                let windows = self
+                    .windows
+                    .iter()
+                    .map(|window| WindowSnapshot {
+                        root: persist::from_layout_node(&window.root, &|id| self.pane_cwd(id)),
+                    })
+                    .collect();
+                let _ = reply.send(SessionSnapshot {
+                    name: self.shared.name.clone(),
+                    windows,
+                });
             }
             SessionMsg::ConfigChanged {
                 status_bar,
@@ -1130,6 +1239,27 @@ impl SessionActor {
             },
         );
         Ok(id)
+    }
+
+    /// Rebuilds a layout subtree from a snapshot, spawning one real pane
+    /// per leaf. `rect` only sizes each pane's initial PTY — `restore()`
+    /// calls `relayout()` once every window is built, which resizes
+    /// everything to its real position in the finished tree.
+    fn spawn_node(&mut self, snapshot: &NodeSnapshot, rect: Rect) -> Result<Node> {
+        match snapshot {
+            NodeSnapshot::Leaf { cwd } => Ok(Node::Leaf(self.spawn_pane(rect, cwd, None)?)),
+            NodeSnapshot::Split {
+                dir,
+                ratio,
+                first,
+                second,
+            } => Ok(Node::Split {
+                dir: *dir,
+                ratio: *ratio,
+                first: Box::new(self.spawn_node(first, rect)?),
+                second: Box::new(self.spawn_node(second, rect)?),
+            }),
+        }
     }
 
     /// The working directory for a new pane: the current directory of the

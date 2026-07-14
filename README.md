@@ -4,7 +4,7 @@ A minimalist terminal multiplexer with first-class AI context.
 
 Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `list`, `stop`. Sessions survive disconnects. Each session exposes its own AI context file through `KATU_AI_CONTEXT`, so your AI assistant switches context when you switch sessions — without Katu ever talking to an AI API itself.
 
-> **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, and AI agent management work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
+> **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, AI agent management, and session persistence (`katu resurrect`) work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
 
 ## Quick start
 
@@ -19,6 +19,7 @@ katu window new          # open a new window (tab)
 katu stop api            # kill one session
 katu stop --all          # kill the server and every session
 katu reload              # apply katu.toml changes without restarting anything
+katu resurrect           # recreate sessions saved at the last clean shutdown
 katu completions fish > ~/.config/fish/completions/katu.fish  # or bash/zsh/elvish/powershell
 ```
 
@@ -57,6 +58,21 @@ A pane closes when its shell exits; the sibling pane takes over the space.
 ## Switching sessions
 
 `alt` `s` opens a session switcher — a bordered popup the client draws itself (no external picker, no dependency) — without ever detaching to your shell: type to filter, arrows or `ctrl+p`/`ctrl+k` (up) and `ctrl+n`/`ctrl+j` (down) to move, Enter to act on whatever's highlighted, Esc to cancel and stay exactly where you were. The session you're switching from always shows a filled `●`, even though it's technically already detached by the time the popup draws. "Create a new session" only ever appears as its own explicit row below any matches — typing an existing session's name never risks silently duplicating it, and creating one always shows exactly what will happen before you press Enter. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
+
+## Persistence
+
+`katu stop --all` (or a server restart via SIGTERM) writes every running
+session's windows and splits — with each pane's working directory — to
+`~/.katu/sessions.json` before it exits. Run `katu resurrect` afterward
+(it starts the server if needed) to recreate them: same windows, same
+splits, same directories, fresh shells. Sessions already running under a
+saved name are left alone, so running it again is always safe.
+
+This is v1 and deliberately minimal: no scrollback, no popup state, no
+zoom, and no autosave — only a clean shutdown saves anything, so a crash
+isn't covered. AI context needs no special handling: context files are
+already keyed by session name alone, so a resurrected session reconnects
+to its existing `KATU_AI_CONTEXT` file automatically.
 
 ## Status line
 

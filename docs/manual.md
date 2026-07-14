@@ -22,10 +22,25 @@ creating `main` if none exists.
 | `katu agents --pick` | Choose an agent with fzf and jump to its pane |
 | `katu capture [--pane N]` | Print a pane's visible contents, e.g. `katu capture \| claude "explain this"` |
 | `katu reload` | Re-read `katu.toml` into the running server without restarting any session |
+| `katu resurrect` | Recreate sessions saved at the last clean shutdown (starts the server if needed) |
 | `katu completions <shell>` | Print a completion script for bash/zsh/fish/elvish/PowerShell |
 
 `split`, `window new`, `ai` (inside form), and `capture` (without
 `--session`) act on the session you are attached to via `$KATU_SESSION`.
+
+## Persistence
+
+`katu stop --all`, or a server shutdown via SIGTERM, writes every running
+session's windows and splits — with each pane's working directory — to
+`~/.katu/sessions.json` before the daemon exits. Run `katu resurrect`
+afterward to recreate them: same windows, same splits, same directories,
+fresh shells (no scrollback, foreground command, popup, or zoom state is
+kept — v1 is deliberately minimal). Sessions already running under a saved
+name are skipped and reported, so running it again is always safe. Only a
+*clean* shutdown saves anything; a crash isn't covered. AI context needs no
+extra handling — context files are keyed by session name alone, so a
+resurrected session reconnects to its existing `$KATU_AI_CONTEXT`
+automatically.
 
 ## Popups
 
@@ -277,6 +292,7 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
 | `$XDG_RUNTIME_DIR/katu/katu.sock` | Client↔server socket |
 | `~/.katu/server.log` | Server log |
 | `~/.katu/ai-contexts/<session>.json` | Per-session AI context |
+| `~/.katu/sessions.json` | Session snapshot, written on clean shutdown; read by `katu resurrect` |
 | `~/.config/katu/katu.toml` | Configuration |
 
 ## Troubleshooting

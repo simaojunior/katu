@@ -1,9 +1,12 @@
 //! Binary split-tree layout for panes within a window, tmux-style: each
 //! split divides a leaf in two, and closing a pane collapses its parent.
 
+use serde::{Deserialize, Serialize};
+
 pub type PaneId = u32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SplitDir {
     /// A vertical divider: the panes end up side by side.
     Vertical,
