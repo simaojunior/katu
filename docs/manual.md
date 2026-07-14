@@ -343,3 +343,15 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
   sequence.
 - **Where are errors logged?** — `~/.katu/server.log`; run with
   `KATU_LOG=debug` for detail.
+- **Image previews (yazi, ranger, lf, …) show a black box instead of the
+  image** — panes are rendered through katu's own plain-text `vt100` grid,
+  which has no way to relay Kitty/iTerm/Sixel graphics protocols; whatever
+  bytes those tools send for an image are silently absorbed and never
+  reach your real terminal. Katu clears terminal-identity environment
+  variables (`GHOSTTY_RESOURCES_DIR`, `KITTY_WINDOW_ID`, `WEZTERM_PANE`,
+  etc.) from every pane so image-aware programs correctly detect no
+  graphics support and fall back to their own plain-text preview instead
+  — if you still see a black box, the program in question may be
+  detecting image support some other way (a runtime protocol probe rather
+  than an environment variable); please report it. True inline image
+  rendering isn't supported.

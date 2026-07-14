@@ -40,6 +40,36 @@ const MIN_SIZE: (u16, u16) = (10, 3);
 /// Scrollback lines retained per pane for the `alt+y` copy-mode view.
 const SCROLLBACK_LINES: usize = 1000;
 
+/// Terminal-identity and graphics-protocol environment variables cleared
+/// from every pane. `portable_pty::CommandBuilder` inherits the *server*
+/// process's environment by default, not the currently attached client's —
+/// since the server is a long-lived daemon, a pane can carry whatever
+/// terminal it happened to be started from (e.g. `GHOSTTY_RESOURCES_DIR`)
+/// indefinitely, regardless of which terminal is attached right now.
+/// Katu renders every pane through its own plain-text vt100 grid, with no
+/// way to relay Kitty/iTerm/Sixel image protocols, so a program that sees
+/// one of these can be fooled into confidently sending image data that
+/// silently vanishes into the grid — rendering as a blank/black box
+/// instead of falling back to its own plain-text preview.
+const GRAPHICS_ENV_VARS: &[&str] = &[
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "TERMINAL",
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "KITTY_LISTEN_ON",
+    "WEZTERM_EXECUTABLE",
+    "WEZTERM_EXECUTABLE_DIR",
+    "WEZTERM_PANE",
+    "WEZTERM_UNIX_SOCKET",
+    "WEZTERM_CONFIG_FILE",
+    "ITERM_SESSION_ID",
+    "ITERM_PROFILE",
+    "GHOSTTY_RESOURCES_DIR",
+    "GHOSTTY_BIN_DIR",
+    "GHOSTTY_SHELL_FEATURES",
+];
+
 fn clamp_size(cols: u16, rows: u16) -> (u16, u16) {
     (cols.max(MIN_SIZE.0), rows.max(MIN_SIZE.1))
 }
@@ -1408,6 +1438,9 @@ impl SessionActor {
         // The pane runs against katu's grid, not the user's terminal, so
         // advertise the feature set the grid actually emulates.
         cmd.env("TERM", "screen-256color");
+        for var in GRAPHICS_ENV_VARS {
+            cmd.env_remove(var);
+        }
 
         let mut child = pair
             .slave
