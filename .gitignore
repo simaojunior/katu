@@ -8,3 +8,6 @@ result
 # Editor
 .idea/
 .vscode/
+
+# Local-only demo recording notes (may reference local credential paths)
+/demo/
