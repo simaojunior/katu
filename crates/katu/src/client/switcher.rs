@@ -63,9 +63,9 @@ pub fn pick(sessions: &[SessionInfo], current: &str) -> Option<String> {
                 None => {}
             },
             KeyCode::Up => selected = selected.saturating_sub(1),
-            KeyCode::Char('p') if ctrl => selected = selected.saturating_sub(1),
+            KeyCode::Char('p' | 'k') if ctrl => selected = selected.saturating_sub(1),
             KeyCode::Down if selected + 1 < rows.len() => selected += 1,
-            KeyCode::Char('n') if ctrl && selected + 1 < rows.len() => selected += 1,
+            KeyCode::Char('n' | 'j') if ctrl && selected + 1 < rows.len() => selected += 1,
             KeyCode::Backspace => {
                 query.pop();
                 selected = 0;
@@ -149,7 +149,10 @@ fn draw(stdout: &mut std::io::Stdout, rows: &[Row], selected: usize, query: &str
 }
 
 fn session_line(session: &SessionInfo, is_current: bool, inner: usize) -> String {
-    let marker = if session.attached_clients > 0 {
+    // By the time the picker draws, the session you switched from has
+    // already detached server-side (attached_clients back to 0) — so
+    // `is_current` has to count too, or "you are here" never shows filled.
+    let marker = if session.attached_clients > 0 || is_current {
         '●'
     } else {
         '○'
@@ -306,6 +309,18 @@ mod tests {
         assert!(line.contains("current"), "{line:?}");
         assert!(line.contains("1 window"), "{line:?}");
         assert_eq!(line.chars().count(), 50);
+    }
+
+    #[test]
+    fn current_session_shows_filled_even_though_it_just_detached() {
+        // Regression: by the time the picker draws, the session you
+        // switched from has already detached server-side (attached_clients
+        // back to 0) — `is_current` alone must still fill the marker, or
+        // "you are here" never shows.
+        let s = session("main", false, false);
+        let line = session_line(&s, true, 50);
+        assert!(line.contains('●'), "{line:?}");
+        assert!(!line.contains('○'), "{line:?}");
     }
 
     #[test]

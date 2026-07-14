@@ -109,7 +109,7 @@ one, without ever detaching to your shell:
 | Keys | Action |
 | --- | --- |
 | Type | Filter sessions by name |
-| `↑` / `ctrl+p`, `↓` / `ctrl+n` | Move the selection |
+| `↑` / `ctrl+p` / `ctrl+k`, `↓` / `ctrl+n` / `ctrl+j` | Move the selection |
 | `Enter` | Act on whatever's highlighted |
 | `ctrl+u` | Clear the filter |
 | `Esc` / `ctrl+c` | Cancel — you land back exactly where you were |
