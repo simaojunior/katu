@@ -3,6 +3,7 @@
 //! and streams rendered session output to attached clients. Exits
 //! automatically when the last session ends.
 
+mod copy;
 mod layout;
 mod persist;
 mod render;

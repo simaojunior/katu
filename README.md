@@ -4,7 +4,7 @@ A minimalist terminal multiplexer with first-class AI context.
 
 Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `list`, `stop`. Sessions survive disconnects. Each session exposes its own AI context file through `KATU_AI_CONTEXT`, so your AI assistant switches context when you switch sessions — without Katu ever talking to an AI API itself.
 
-> **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, AI agent management, and session persistence (`katu resurrect`) work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
+> **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, AI agent management, session persistence (`katu resurrect`), and copy mode work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 | `alt` `Q`    | Close the window and all its panes      |
 | `alt` `n`    | New window                              |
 | `alt` `1`–`9` | Jump to window by tab number           |
-| `alt` `y`    | Scrollback view (see below)             |
+| `alt` `y`    | Copy mode: browse history, select, and yank (see below) |
 | `alt` `p`    | Toggle the scratch-shell popup          |
 | `alt` `a`    | Toggle the AI popup                     |
 | `alt` `u`    | Agent picker popup (fzf, jumps on enter) |
@@ -84,16 +84,23 @@ Three themes are available:
 
 By default the bar appears only when you have more than one window (`status_bar = "auto"`).
 
-### Scrollback
+### Copy mode
 
-`alt` `y` opens the pane's history (1000 lines). While the `[scroll n]` badge is showing:
+`alt` `y` opens copy mode: a cursor over the pane's history (1000 lines) that you can move, select from, and yank to your system clipboard — no mouse required. The `[copy n]` badge shows the scrollback offset; it becomes `[copy n selecting]` once you've marked a selection.
 
 | Keys | Action |
 | --- | --- |
-| `↑` / `k`, `↓` / `j` | Line up / down |
+| `↑` / `k`, `↓` / `j` | Move the cursor up/down a line, paging the view as needed |
+| `←` / `h`, `→` / `l` | Move the cursor left/right a column |
 | `PgUp` / `PgDn` | Page up / down |
-| `g` | Jump to the oldest line |
-| `q`, `Esc`, `G`, or scrolling to the bottom | Back to live view |
+| `g` / `G` | Jump to the oldest / newest line |
+| `v` | Mark the selection anchor here (press again to cancel it) |
+| `y` | Yank the selection to your system clipboard (via OSC 52) and exit |
+| `q`, `Esc` | Exit copy mode |
+
+Copying uses [OSC 52](https://sunaku.github.io/tmux-yank-osc52.html), the same terminal-native clipboard escape tmux and others use — it needs a terminal that supports it (ghostty, wezterm, kitty, alacritty, and foot all do), but needs nothing else: no `xclip`/`wl-copy`, no dependency, and it works exactly the same over SSH.
+
+A selection can span more than one screen — extend it by paging with `k`/`j`/PgUp/PgDn — but only as far as the far end (the anchor) stays representable on the current screen; once extending further would push it off-screen, that direction just stops. Selecting across many screens in one continuous move isn't supported in this first pass.
 
 ## AI context
 
@@ -198,7 +205,7 @@ The workspace has two crates:
 
 ## Roadmap
 
-- v0.4 — copy mode (select and yank from scrollback), mouse support
+- v0.4 — mouse support
 - Later — remote session sharing, cloud sync (PRD §6)
 
 ## License

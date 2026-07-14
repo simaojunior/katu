@@ -116,10 +116,14 @@ pub fn draw_popup_frame(buf: &mut Vec<u8>, rect: Rect, label: &str) {
     buf.extend_from_slice(b"\x1b[0m");
 }
 
-/// Draws the scrollback indicator in the pane's top-right corner, e.g.
-/// `[scroll 42]`.
-pub fn draw_scroll_badge(buf: &mut Vec<u8>, rect: Rect, offset: usize) {
-    let text = format!("[scroll {offset}]");
+/// Draws the copy-mode indicator in the pane's top-right corner, e.g.
+/// `[copy 42]`, or `[copy 42 selecting]` once a selection is in progress.
+pub fn draw_copy_badge(buf: &mut Vec<u8>, rect: Rect, offset: usize, selecting: bool) {
+    let text = if selecting {
+        format!("[copy {offset} selecting]")
+    } else {
+        format!("[copy {offset}]")
+    };
     let len = text.chars().count() as u16;
     if len > rect.cols {
         return;
@@ -128,6 +132,49 @@ pub fn draw_scroll_badge(buf: &mut Vec<u8>, rect: Rect, offset: usize) {
     buf.extend_from_slice(b"\x1b[0m\x1b[7m");
     buf.extend_from_slice(text.as_bytes());
     buf.extend_from_slice(b"\x1b[0m");
+}
+
+/// Draws a reverse-video overlay over a normalized selection range
+/// (`start_row, start_col, end_row, end_col`, row-major order, `end_col`
+/// *exclusive* — the same convention `Screen::contents_between` and
+/// `copy::normalize` use) within a pane's rectangle. One row at a time,
+/// reusing the same plain-text slicing `Screen::contents_between` uses
+/// internally.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_selection(
+    buf: &mut Vec<u8>,
+    screen: &Screen,
+    rect: Rect,
+    start_row: u16,
+    start_col: u16,
+    end_row: u16,
+    end_col: u16,
+) {
+    let (_, cols) = screen.size();
+    for row in start_row..=end_row.min(rect.rows.saturating_sub(1)) {
+        let (from, to) = if row == start_row && row == end_row {
+            (start_col, end_col)
+        } else if row == start_row {
+            (start_col, cols)
+        } else if row == end_row {
+            (0, end_col)
+        } else {
+            (0, cols)
+        };
+        if to <= from {
+            continue;
+        }
+        let Some(text) = screen.rows(from, to - from).nth(row as usize) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
+        move_to(buf, rect.y + row, rect.x + from);
+        buf.extend_from_slice(b"\x1b[7m");
+        buf.extend_from_slice(text.as_bytes());
+        buf.extend_from_slice(b"\x1b[0m");
+    }
 }
 
 /// Places the terminal cursor where the active pane's cursor is and
@@ -199,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_badge_sits_at_top_right() {
+    fn copy_badge_sits_at_top_right_and_marks_selection() {
         let mut buf = Vec::new();
         let rect = Rect {
             x: 0,
@@ -207,11 +254,55 @@ mod tests {
             cols: 40,
             rows: 10,
         };
-        draw_scroll_badge(&mut buf, rect, 7);
+        draw_copy_badge(&mut buf, rect, 7, false);
         let out = render(&buf);
-        // "[scroll 7]" is 10 chars → starts at column 31 (1-based).
-        assert!(out.contains("\x1b[1;31H"), "{out:?}");
-        assert!(out.contains("[scroll 7]"), "{out:?}");
+        // "[copy 7]" is 8 chars → starts at column 33 (1-based).
+        assert!(out.contains("\x1b[1;33H"), "{out:?}");
+        assert!(out.contains("[copy 7]"), "{out:?}");
+
+        let mut buf = Vec::new();
+        draw_copy_badge(&mut buf, rect, 7, true);
+        assert!(render(&buf).contains("[copy 7 selecting]"));
+    }
+
+    #[test]
+    fn draw_selection_covers_full_middle_rows_and_partial_ends() {
+        let mut parser = vt100::Parser::new(4, 10, 0);
+        parser.process(b"0123456789\r\nabcdefghij\r\nZYXWVUTSRQ\r\nqwertyuiop");
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            cols: 10,
+            rows: 4,
+        };
+        let mut buf = Vec::new();
+        // Select from (0, 5) to (2, 3) inclusive: partial first row, full
+        // middle row, partial last row. end_col is exclusive (4, not 3),
+        // matching copy::normalize's convention.
+        draw_selection(&mut buf, parser.screen(), rect, 0, 5, 2, 4);
+        let out = render(&buf);
+        assert!(out.contains("56789"), "{out:?}"); // "56789" from row 0
+        assert!(out.contains("abcdefghij"), "{out:?}"); // whole middle row
+        assert!(out.contains("ZYXW"), "{out:?}"); // "ZYXW" from row 2
+        assert!(!out.contains("qwertyuiop"), "row 3 must be untouched: {out:?}");
+    }
+
+    #[test]
+    fn draw_selection_handles_a_single_row() {
+        let mut parser = vt100::Parser::new(2, 10, 0);
+        parser.process(b"abcdefghij");
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            cols: 10,
+            rows: 2,
+        };
+        let mut buf = Vec::new();
+        // Cols 2..=4 inclusive ("cde"); end_col exclusive is 5.
+        draw_selection(&mut buf, parser.screen(), rect, 0, 2, 0, 5);
+        let out = render(&buf);
+        assert!(out.contains("cde"), "{out:?}");
+        assert!(!out.contains("abcdefghij"), "{out:?}");
     }
 
     #[test]

@@ -88,7 +88,7 @@ Two kinds of bindings exist:
 | `alt` `Q` | Close the window and all its panes | `window_close` |
 | `alt` `n` | New window | `window_new` |
 | `alt` `1`–`9` | Jump to window by tab number | — (fixed) |
-| `alt` `y` | Enter scrollback view | `scrollback` |
+| `alt` `y` | Enter copy mode (browse history, select, yank) | `scrollback` |
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
 | `alt` `u` | Open the agent picker popup | `agent_picker` |
@@ -99,24 +99,45 @@ Two kinds of bindings exist:
 | `prefix` `=` / `-` | Grow / shrink the pane in its split | `pane_grow` / `pane_shrink` |
 | `prefix` `1`–`9` | Jump to window by tab number | — (fixed) |
 
-### Scrollback view
+### Copy mode
 
-`alt` `y` opens the active pane's history (1000 lines) with a `[scroll n]`
-badge. While it is open, katu handles these keys instead of the shell:
+`alt` `y` opens copy mode over the active pane's history (1000 lines): a
+cursor you move, select from, and yank — no mouse needed. A `[copy n]`
+badge shows the scrollback offset (`n`), becoming `[copy n selecting]`
+once a selection is marked. While it is open, katu handles these keys
+instead of the shell:
 
 | Keys | Action |
 | --- | --- |
-| `↑` / `k` | One line up |
-| `↓` / `j` | One line down |
-| `PgUp` / `PgDn` | One page up / down |
-| `g` | Jump to the oldest line |
-| `q`, `Esc`, `G`, or scrolling past the bottom | Return to live view |
+| `↑` / `k` | Cursor up a line (pages the view once it reaches the top) |
+| `↓` / `j` | Cursor down a line (pages the view once it reaches the bottom) |
+| `←` / `h` | Cursor left a column |
+| `→` / `l` | Cursor right a column |
+| `PgUp` / `PgDn` | Page up / down |
+| `g` / `G` | Jump to the oldest / newest line |
+| `v` | Mark the selection anchor at the cursor (press again to cancel) |
+| `y` | Yank the selection to the system clipboard and exit |
+| `q`, `Esc` | Exit copy mode |
 
-Any workspace command (split, window switch, …) also leaves scrollback view.
+Any workspace command (split, window switch, …) also leaves copy mode.
+
+Yanking sends an [OSC 52](https://sunaku.github.io/tmux-yank-osc52.html)
+clipboard-set escape sequence straight to your terminal — the same
+mechanism tmux uses — so it needs a terminal that supports OSC 52
+(ghostty, wezterm, kitty, alacritty, and foot all do) but nothing else: no
+`xclip`/`wl-copy` to install, and it works the same locally or over SSH.
+
+**Selection scope (v1):** a selection can span more than one screen —
+keep paging with `k`/`j`/PgUp/PgDn to extend it — but only as far as the
+anchor (the far end) stays representable on the currently visible screen.
+vt100's screen model only ever exposes what's currently in view, so once
+extending further would push the anchor off-screen, that direction simply
+stops rather than losing track of the selection. Selecting across many
+screens in one continuous drag isn't supported yet.
 
 ### Session switching
 
-`alt` `y` is scrollback; `alt` `s` is a different thing entirely — it opens
+`alt` `y` is copy mode; `alt` `s` is a different thing entirely — it opens
 a session switcher, a bordered popup the client draws itself (no external
 picker binary, no dependency), letting you jump to any session, or create
 one, without ever detaching to your shell:
@@ -315,5 +336,10 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
 - **`katu join <name>` says nested sessions aren't supported** — you're
   running it from inside a session's shell, which has no way to reach
   the client bridging your terminal directly. Use `alt` `s` instead.
+- **Copy mode's `y` doesn't paste anywhere** — your terminal doesn't
+  support OSC 52 clipboard sequences (ghostty, wezterm, kitty, alacritty,
+  and foot do; check your terminal's docs otherwise), or a terminal
+  multiplexer/SSH hop between you and it is swallowing the escape
+  sequence.
 - **Where are errors logged?** — `~/.katu/server.log`; run with
   `KATU_LOG=debug` for detail.

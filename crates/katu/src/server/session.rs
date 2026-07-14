@@ -21,6 +21,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, info, warn};
 
+use super::copy;
 use super::layout::{self, Node, PaneId, Rect, Removed, SplitDir};
 use super::persist::{self, NodeSnapshot, SessionSnapshot, WindowSnapshot};
 use super::render;
@@ -36,7 +37,7 @@ const MSG_BATCH: usize = 64;
 /// emulation degenerate (every character wraps).
 const MIN_SIZE: (u16, u16) = (10, 3);
 
-/// Scrollback lines retained per pane for `prefix + [` history view.
+/// Scrollback lines retained per pane for the `alt+y` copy-mode view.
 const SCROLLBACK_LINES: usize = 1000;
 
 fn clamp_size(cols: u16, rows: u16) -> (u16, u16) {
@@ -357,6 +358,73 @@ struct Window {
     zoomed: bool,
 }
 
+/// Copy-mode state for one pane: a cursor within the currently visible
+/// screen, and a selection anchor once one is marked (`None` = browsing).
+struct CopyMode {
+    pane: PaneId,
+    cursor: (u16, u16),
+    anchor: Option<(u16, u16)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    /// `g`: jump to the oldest line.
+    Oldest,
+    /// `G`: jump to the newest line.
+    Newest,
+    /// `v`: mark/clear the selection anchor.
+    Mark,
+    /// `y`: yank the selection and exit.
+    Yank,
+    /// `q`/Esc: exit outright.
+    Quit,
+    Other,
+}
+
+/// Recognizes one copy-mode key at the start of `bytes` (an arrow/page
+/// escape sequence, or a single vim-style letter), returning it and how
+/// many bytes it consumed. Always consumes at least 1 byte so callers
+/// make progress even on unrecognized input.
+fn parse_copy_key(bytes: &[u8]) -> (CopyKey, usize) {
+    if bytes.starts_with(b"\x1b[A") {
+        return (CopyKey::Up, 3);
+    }
+    if bytes.starts_with(b"\x1b[B") {
+        return (CopyKey::Down, 3);
+    }
+    if bytes.starts_with(b"\x1b[C") {
+        return (CopyKey::Right, 3);
+    }
+    if bytes.starts_with(b"\x1b[D") {
+        return (CopyKey::Left, 3);
+    }
+    if bytes.starts_with(b"\x1b[5~") {
+        return (CopyKey::PageUp, 4);
+    }
+    if bytes.starts_with(b"\x1b[6~") {
+        return (CopyKey::PageDown, 4);
+    }
+    match bytes.first().copied() {
+        Some(b'k') => (CopyKey::Up, 1),
+        Some(b'j') => (CopyKey::Down, 1),
+        Some(b'h') => (CopyKey::Left, 1),
+        Some(b'l') => (CopyKey::Right, 1),
+        Some(b'g') => (CopyKey::Oldest, 1),
+        Some(b'G') => (CopyKey::Newest, 1),
+        Some(b'v') => (CopyKey::Mark, 1),
+        Some(b'y') => (CopyKey::Yank, 1),
+        Some(b'q') | Some(0x1b) => (CopyKey::Quit, 1),
+        Some(_) => (CopyKey::Other, 1),
+        None => (CopyKey::Other, 0),
+    }
+}
+
 /// A floating pane drawn over the active window.
 struct Popup {
     pane: PaneId,
@@ -474,6 +542,9 @@ impl Pane {
 struct RenderPlan {
     full: bool,
     panes: HashSet<PaneId>,
+    /// An OSC 52 clipboard-set sequence to append to the next render,
+    /// queued by a copy-mode yank.
+    osc: Option<Vec<u8>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -497,9 +568,10 @@ struct SessionActor {
     active_window: usize,
     panes: HashMap<PaneId, Pane>,
     next_pane_id: PaneId,
-    /// Pane currently in scrollback view; its navigation keys are handled
-    /// here instead of being forwarded to the shell.
-    scroll: Option<PaneId>,
+    /// Pane currently in copy mode (scrollback browsing + selection); its
+    /// navigation keys are handled here instead of being forwarded to the
+    /// shell.
+    scroll: Option<CopyMode>,
     /// Floating popup panes, one slot per kind (shell, agent, picker).
     /// At most one is visible at a time; hidden popups keep their process
     /// and grid alive.
@@ -584,7 +656,7 @@ impl SessionActor {
                 }
             }
             SessionMsg::PaneExited(id) => {
-                if self.scroll == Some(id) {
+                if self.scroll.as_ref().is_some_and(|copy| copy.pane == id) {
                     self.scroll = None;
                 }
                 if self.remove_pane(id) {
@@ -594,7 +666,7 @@ impl SessionActor {
             }
             SessionMsg::Input(bytes) => {
                 if self.scroll.is_some() {
-                    self.scroll_input(&bytes, plan);
+                    self.copy_input(&bytes, plan);
                 } else {
                     // A visible popup grabs all input.
                     let target = match self.visible_popup() {
@@ -685,9 +757,9 @@ impl SessionActor {
     }
 
     fn command(&mut self, command: SessionCommand, plan: &mut RenderPlan) {
-        // Any workspace command leaves scrollback view first.
+        // Any workspace command leaves copy mode first.
         if self.scroll.is_some() && command != SessionCommand::ScrollbackEnter {
-            self.exit_scrollback(plan);
+            self.exit_copy_mode(plan);
         }
         // A visible popup owns the screen: the toggles hide or switch it,
         // alt+q kills it, a picker jump dismisses it, and everything else
@@ -774,7 +846,16 @@ impl SessionActor {
             SessionCommand::ScrollbackEnter => {
                 if self.scroll.is_none() {
                     let active = self.windows[self.active_window].active;
-                    self.scroll = Some(active);
+                    let cursor = self
+                        .panes
+                        .get(&active)
+                        .map(|pane| pane.parser.screen().cursor_position())
+                        .unwrap_or((0, 0));
+                    self.scroll = Some(CopyMode {
+                        pane: active,
+                        cursor,
+                        anchor: None,
+                    });
                     plan.panes.insert(active);
                 }
             }
@@ -994,45 +1075,207 @@ impl SessionActor {
         }
     }
 
-    fn exit_scrollback(&mut self, plan: &mut RenderPlan) {
-        if let Some(id) = self.scroll.take() {
-            if let Some(pane) = self.panes.get_mut(&id) {
+    fn exit_copy_mode(&mut self, plan: &mut RenderPlan) {
+        if let Some(copy) = self.scroll.take() {
+            if let Some(pane) = self.panes.get_mut(&copy.pane) {
                 pane.parser.set_scrollback(0);
             }
-            plan.panes.insert(id);
+            plan.panes.insert(copy.pane);
         }
     }
 
-    /// Navigation while in scrollback view. Arrow keys/`k`/`j` move by
-    /// line, PgUp/PgDn by page, `g` jumps to the top, and `q`, `Esc`, `G`,
-    /// or scrolling back to the bottom leaves the view.
-    fn scroll_input(&mut self, bytes: &[u8], plan: &mut RenderPlan) {
-        let Some(id) = self.scroll else { return };
-        let page = i64::from(self.size.1.saturating_sub(2).max(1));
-        let delta: i64 = match bytes {
-            b"k" | b"\x1b[A" => 1,
-            b"j" | b"\x1b[B" => -1,
-            b"\x1b[5~" => page,
-            b"\x1b[6~" => -page,
-            b"g" => i64::MAX,
-            b"G" | b"q" | b"\x1b" => {
-                self.exit_scrollback(plan);
-                return;
+    /// Copy-mode key handling: `h`/`l` move the cursor's column; `j`/`k`/
+    /// PgUp/PgDn move or page its row (see `move_copy_row`); `g`/`G` jump
+    /// to the oldest/newest line (see `jump_copy_view`); `v` marks or
+    /// clears the selection anchor; `y` yanks the selection to the system
+    /// clipboard and exits; `q`/`Esc` exit outright.
+    ///
+    /// A stdin read can legitimately coalesce several keystrokes into one
+    /// chunk (e.g. a human holding `l`, or — as hit while testing this —
+    /// any fast automated input), so this tokenizes the whole chunk rather
+    /// than matching it as a single unit; matching the chunk wholesale
+    /// would silently drop every key in it whenever more than one arrived
+    /// together.
+    fn copy_input(&mut self, bytes: &[u8], plan: &mut RenderPlan) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let (key, len) = parse_copy_key(&bytes[i..]);
+            i += len.max(1);
+            self.handle_copy_key(key, plan);
+            if self.scroll.is_none() {
+                break; // copy mode ended; any trailing bytes are dropped
             }
-            _ => return, // other keys are ignored while scrolled
-        };
-        let Some(pane) = self.panes.get_mut(&id) else {
+        }
+    }
+
+    fn handle_copy_key(&mut self, key: CopyKey, plan: &mut RenderPlan) {
+        let Some(copy) = &self.scroll else { return };
+        let pane_id = copy.pane;
+        match key {
+            CopyKey::Quit => self.exit_copy_mode(plan),
+            CopyKey::Yank => {
+                self.yank_selection(plan);
+                self.exit_copy_mode(plan);
+            }
+            CopyKey::Mark => {
+                let copy = self.scroll.as_mut().expect("checked scroll is Some above");
+                copy.anchor = if copy.anchor.is_some() {
+                    None
+                } else {
+                    Some(copy.cursor)
+                };
+                plan.panes.insert(pane_id);
+            }
+            CopyKey::Left => {
+                let copy = self.scroll.as_mut().expect("checked scroll is Some above");
+                copy.cursor.1 = copy.cursor.1.saturating_sub(1);
+                plan.panes.insert(pane_id);
+            }
+            CopyKey::Right => {
+                let cols = self
+                    .panes
+                    .get(&pane_id)
+                    .map(|pane| pane.parser.screen().size().1)
+                    .unwrap_or(1);
+                let copy = self.scroll.as_mut().expect("checked scroll is Some above");
+                copy.cursor.1 = (copy.cursor.1 + 1).min(cols.saturating_sub(1));
+                plan.panes.insert(pane_id);
+            }
+            CopyKey::Up => self.move_copy_row(1, plan),
+            CopyKey::Down => self.move_copy_row(-1, plan),
+            CopyKey::PageUp | CopyKey::PageDown => {
+                let page = self
+                    .panes
+                    .get(&pane_id)
+                    .map(|pane| i64::from(pane.parser.screen().size().0.saturating_sub(2).max(1)))
+                    .unwrap_or(1);
+                let delta = if key == CopyKey::PageUp { page } else { -page };
+                self.move_copy_row(delta, plan);
+            }
+            CopyKey::Oldest => self.jump_copy_view(true, plan),
+            CopyKey::Newest => self.jump_copy_view(false, plan),
+            CopyKey::Other => {}
+        }
+    }
+
+    /// Moves the copy-mode cursor's row by `delta_up` (positive = toward
+    /// older lines), paging the viewport when the cursor would otherwise
+    /// leave it. If a selection anchor is active, a page that would push
+    /// the anchor outside the visible screen is rejected outright rather
+    /// than applied partially — vt100's `Screen` only ever exposes the
+    /// currently visible viewport, so keeping the anchor on-screen is what
+    /// keeps the selection representable at all (see `copy::shift_anchor`).
+    fn move_copy_row(&mut self, delta_up: i64, plan: &mut RenderPlan) {
+        let Some(copy) = &self.scroll else { return };
+        let pane_id = copy.pane;
+        let old_col = copy.cursor.1;
+        let old_row = i64::from(copy.cursor.0);
+        let anchor = copy.anchor;
+
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
             self.scroll = None;
             return;
         };
-        let current = pane.parser.screen().scrollback() as i64;
-        let target = current.saturating_add(delta).max(0) as usize;
-        pane.parser.set_scrollback(target); // clamped to available history
-        if pane.parser.screen().scrollback() == 0 && delta < 0 {
-            self.exit_scrollback(plan);
-            return;
+        let (rows, _) = pane.parser.screen().size();
+        let rows_max = i64::from(rows.saturating_sub(1));
+        let old_scrollback = pane.parser.screen().scrollback() as i64;
+
+        let mut new_row = old_row - delta_up;
+        let mut delta_scrollback = 0i64;
+        if new_row < 0 {
+            delta_scrollback = -new_row;
+            new_row = 0;
+        } else if new_row > rows_max {
+            delta_scrollback = rows_max - new_row;
+            new_row = rows_max;
         }
-        plan.panes.insert(id);
+
+        let mut actual_delta = 0i64;
+        if delta_scrollback != 0 {
+            pane.parser
+                .set_scrollback(old_scrollback.saturating_add(delta_scrollback).max(0) as usize);
+            let actual_scrollback = pane.parser.screen().scrollback() as i64;
+            actual_delta = actual_scrollback - old_scrollback;
+            // vt100 may have clamped further than requested (hit the
+            // oldest or newest line); give back whatever it refused to
+            // the row.
+            new_row = new_row
+                .saturating_add(delta_scrollback.saturating_sub(actual_delta))
+                .clamp(0, rows_max);
+
+            if let Some(anchor) = anchor {
+                if copy::shift_anchor(anchor, actual_delta, rows).is_none() {
+                    // Would push the anchor off-screen: reject this move
+                    // entirely rather than losing track of the selection.
+                    pane.parser.set_scrollback(old_scrollback.max(0) as usize);
+                    return;
+                }
+            }
+        }
+
+        let copy = self.scroll.as_mut().expect("checked scroll is Some above");
+        copy.cursor = (new_row as u16, old_col);
+        if actual_delta != 0 {
+            copy.anchor = copy
+                .anchor
+                .and_then(|a| copy::shift_anchor(a, actual_delta, rows));
+        }
+        plan.panes.insert(pane_id);
+    }
+
+    /// Jumps the copy-mode viewport to the oldest (`g`) or newest (`G`)
+    /// line, same anchor-preserving rejection as `move_copy_row`.
+    fn jump_copy_view(&mut self, to_oldest: bool, plan: &mut RenderPlan) {
+        let Some(copy) = &self.scroll else { return };
+        let pane_id = copy.pane;
+        let anchor = copy.anchor;
+
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            self.scroll = None;
+            return;
+        };
+        let (rows, _) = pane.parser.screen().size();
+        let old_scrollback = pane.parser.screen().scrollback() as i64;
+        // SCROLLBACK_LINES bounds the real history; any large value gets
+        // clamped by vt100 to whatever's actually available.
+        let target = if to_oldest { SCROLLBACK_LINES as i64 } else { 0 };
+        pane.parser.set_scrollback(target.max(0) as usize);
+        let actual_scrollback = pane.parser.screen().scrollback() as i64;
+        let delta = actual_scrollback - old_scrollback;
+
+        if let Some(anchor) = anchor {
+            if copy::shift_anchor(anchor, delta, rows).is_none() {
+                pane.parser.set_scrollback(old_scrollback.max(0) as usize);
+                return;
+            }
+        }
+
+        let new_row = if to_oldest { 0 } else { rows.saturating_sub(1) };
+        let copy = self.scroll.as_mut().expect("checked scroll is Some above");
+        copy.cursor.0 = new_row;
+        if delta != 0 {
+            copy.anchor = copy.anchor.and_then(|a| copy::shift_anchor(a, delta, rows));
+        }
+        plan.panes.insert(pane_id);
+    }
+
+    /// Copies the current selection (if any) to the system clipboard via
+    /// OSC 52, queued onto the next render.
+    fn yank_selection(&mut self, plan: &mut RenderPlan) {
+        let Some(copy) = &self.scroll else { return };
+        let Some(anchor) = copy.anchor else { return };
+        let cursor = copy.cursor;
+        let Some(pane) = self.panes.get(&copy.pane) else {
+            return;
+        };
+        let (start_row, start_col, end_row, end_col) = copy::normalize(anchor, cursor);
+        let text = pane
+            .parser
+            .screen()
+            .contents_between(start_row, start_col, end_row, end_col);
+        if !text.is_empty() {
+            plan.osc = Some(copy::osc52_copy(&text));
+        }
     }
 
     fn split(&mut self, dir: SplitDir, plan: &mut RenderPlan) {
@@ -1322,13 +1565,18 @@ impl SessionActor {
         if self.output_tx.receiver_count() == 0 {
             return;
         }
-        let bytes = if plan.full {
+        let mut bytes = if plan.full {
             self.full_render()
         } else if !plan.panes.is_empty() {
             self.render_dirty(&plan.panes)
+        } else if plan.osc.is_some() {
+            Vec::new()
         } else {
             return;
         };
+        if let Some(osc) = &plan.osc {
+            bytes.extend_from_slice(osc);
+        }
         let _ = self.output_tx.send(bytes);
     }
 
@@ -1346,7 +1594,8 @@ impl SessionActor {
             render::draw_border(&mut buf, border);
         }
         self.draw_statusline(&mut buf);
-        self.draw_scroll_badge(&mut buf, &regions);
+        self.draw_copy_selection(&mut buf, &regions);
+        self.draw_copy_badge(&mut buf, &regions);
         self.draw_popup(&mut buf);
         self.place_active_cursor(&mut buf, &regions);
         buf
@@ -1363,7 +1612,8 @@ impl SessionActor {
                 }
             }
         }
-        self.draw_scroll_badge(&mut buf, &regions);
+        self.draw_copy_selection(&mut buf, &regions);
+        self.draw_copy_badge(&mut buf, &regions);
         // Always repaint the popup last so background updates that overlap
         // it can never leave holes.
         self.draw_popup(&mut buf);
@@ -1472,11 +1722,38 @@ impl SessionActor {
             .collect()
     }
 
-    fn draw_scroll_badge(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
-        let Some(id) = self.scroll else { return };
-        if let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == id) {
-            if let Some(pane) = self.panes.get(&id) {
-                render::draw_scroll_badge(buf, *rect, pane.parser.screen().scrollback());
+    /// Paints the reverse-video selection overlay while copy mode has an
+    /// active anchor.
+    fn draw_copy_selection(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
+        let Some(copy) = &self.scroll else { return };
+        let Some(anchor) = copy.anchor else { return };
+        let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == copy.pane) else {
+            return;
+        };
+        if let Some(pane) = self.panes.get(&copy.pane) {
+            let (start_row, start_col, end_row, end_col) = copy::normalize(anchor, copy.cursor);
+            render::draw_selection(
+                buf,
+                pane.parser.screen(),
+                *rect,
+                start_row,
+                start_col,
+                end_row,
+                end_col,
+            );
+        }
+    }
+
+    fn draw_copy_badge(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
+        let Some(copy) = &self.scroll else { return };
+        if let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == copy.pane) {
+            if let Some(pane) = self.panes.get(&copy.pane) {
+                render::draw_copy_badge(
+                    buf,
+                    *rect,
+                    pane.parser.screen().scrollback(),
+                    copy.anchor.is_some(),
+                );
             }
         }
     }
@@ -1489,15 +1766,21 @@ impl SessionActor {
             }
             return;
         }
+        // In copy mode, the real cursor shows where the copy-mode cursor
+        // is (not the pane's own, now-frozen cursor) — so the user can
+        // actually see where they are while browsing/selecting.
+        if let Some(copy) = &self.scroll {
+            if let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == copy.pane) {
+                render::move_to(buf, rect.y + copy.cursor.0, rect.x + copy.cursor.1);
+                buf.extend_from_slice(b"\x1b[?25h");
+                return;
+            }
+        }
         let window = &self.windows[self.active_window];
         if let Some((_, rect)) = regions.panes.iter().find(|(id, _)| *id == window.active) {
             if let Some(pane) = self.panes.get(&window.active) {
                 render::place_cursor(buf, pane.parser.screen(), *rect);
             }
-        }
-        // The pane's cursor is meaningless while browsing history.
-        if self.scroll.is_some() {
-            buf.extend_from_slice(b"\x1b[?25l");
         }
     }
 
