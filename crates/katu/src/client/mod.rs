@@ -2,6 +2,7 @@
 //! and either prints the response or bridges the terminal to a session.
 
 mod attach;
+mod switcher;
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -386,16 +387,19 @@ fn attach_flow(request: Request) -> Result<()> {
     }
 }
 
-/// Session names for the switcher popup; empty (not an error) when the
-/// server isn't running, so the picker still offers "create a new one."
-fn session_names() -> Result<Vec<String>> {
+/// Full session info for the switcher popup; empty (not an error) when
+/// the server isn't running, so the picker still offers "create a new
+/// one."
+fn fetch_sessions() -> Vec<SessionInfo> {
     let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    send_request(&mut stream, &Request::List)?;
-    match read_response(&mut stream)? {
-        Response::Sessions { sessions } => Ok(sessions.into_iter().map(|s| s.name).collect()),
-        _ => Ok(Vec::new()),
+    if send_request(&mut stream, &Request::List).is_err() {
+        return Vec::new();
+    }
+    match read_response(&mut stream) {
+        Ok(Response::Sessions { sessions }) => sessions,
+        _ => Vec::new(),
     }
 }
 

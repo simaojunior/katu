@@ -172,9 +172,9 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
                 return Ok(());
             }
             Some(EndReason::Switch) => {
-                let _ = crossterm::terminal::disable_raw_mode();
-                let target = pick_session(&current).unwrap_or_else(|| current.clone());
-                let _ = crossterm::terminal::enable_raw_mode();
+                let sessions = super::fetch_sessions();
+                let target =
+                    super::switcher::pick(&sessions, &current).unwrap_or_else(|| current.clone());
                 match reconnect(&target) {
                     Ok(new_stream) => {
                         let Ok(clone) = new_stream.try_clone() else {
@@ -217,50 +217,6 @@ fn pump_output(reader: &mut UnixStream) {
                 let _ = stdout.flush();
             }
         }
-    }
-}
-
-/// Runs the session-switcher popup (fzf, using the real terminal directly
-/// — this is a client-local action, not a session pane): pick an existing
-/// session, or type a name that doesn't match one to create it on the
-/// spot. `None` means cancelled; the caller falls back to `current`.
-fn pick_session(current: &str) -> Option<String> {
-    let sessions = super::session_names().unwrap_or_default();
-    let mut input = String::new();
-    for name in &sessions {
-        if name == current {
-            input.push_str(&format!("{name} (current)\n"));
-        } else {
-            input.push_str(&format!("{name}\n"));
-        }
-    }
-    let mut fzf = std::process::Command::new("fzf")
-        .args(["--print-query", "--header", "switch or create a session"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    {
-        // Taking (not just borrowing) the handle drops it, and with it our
-        // end of the pipe, at the end of this block — fzf won't see EOF
-        // on the candidate list otherwise, and hangs forever.
-        let mut stdin = fzf.stdin.take()?;
-        stdin.write_all(input.as_bytes()).ok()?;
-    }
-    let output = fzf.wait_with_output().ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut lines = text.lines();
-    let query = lines.next().unwrap_or("").trim();
-    let selected = lines
-        .next()
-        .and_then(|line| line.split_whitespace().next())
-        .unwrap_or("");
-    if !selected.is_empty() {
-        Some(selected.to_string())
-    } else if !query.is_empty() && katu_core::validate_session_name(query).is_ok() {
-        Some(query.to_string())
-    } else {
-        None
     }
 }
 

@@ -103,7 +103,7 @@ Beyond context injection, Katu is aware of AI agents (e.g., Claude Code) as firs
 ### 4.8. Session Switching
 Sessions are more than windows within a session: Katu supports moving between whole sessions without ever dropping back to the shell.
 
-* **Session Switcher:** `alt + s` opens an fzf picker (client-side, not a session pane) listing every session; picking one — or typing a name that doesn't match one — attaches to it immediately in the same terminal. Cancelling returns you to exactly where you were, mid-command-line included.
+* **Session Switcher:** `alt + s` opens a bordered popup the client draws itself — no session pane, no external picker binary — listing every session, filterable by typing; picking one, or typing a name that doesn't match one, attaches to it immediately in the same terminal. Cancelling returns you to exactly where you were, mid-command-line included. Unlike the AI/agent popups (§4.7), this one cannot be a session-rendered pane: switching sessions is inherently a client-connection concern, so the client renders its own minimal UI for it rather than depending on an external tool.
 * **Architectural Constraint:** a session's shell is a child of the *server*, not of the client bridging a given terminal, so a command typed inside one session's pane (e.g. `katu join other`) cannot reattach that terminal directly — there is no OS-level channel between them. Katu surfaces this honestly: the CLI's error for that case points at `alt + s` rather than pretending to support nested attachment.
 
 ---
@@ -163,4 +163,4 @@ split_horizontal = "alt + -"
 | :--- | :--- | :--- |
 | 1.2 | 2026-07-10 | Original vision doc: sessions, CLI, AI context injection, config, client-server architecture. |
 | 1.3 | 2026-07-13 | Documents the shipped v0.2–v0.4 work: windows/panes/zoom/resize/scrollback, swappable status themes, AI agent management (popups, picker, discovery), config hot reload (`katu reload`), and shell completions. |
-| 1.4 | 2026-07-14 | Adds session switching (`alt + s`): an fzf picker that attaches to any session — existing or brand-new — without detaching, plus the architectural note on why in-pane `katu join` can't do this directly. |
+| 1.4 | 2026-07-14 | Adds session switching (`alt + s`): a native, dependency-free popup that attaches to any session — existing or brand-new — without detaching, plus the architectural note on why in-pane `katu join` can't do this directly. |

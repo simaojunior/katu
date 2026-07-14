@@ -102,13 +102,24 @@ Any workspace command (split, window switch, …) also leaves scrollback view.
 ### Session switching
 
 `alt` `y` is scrollback; `alt` `s` is a different thing entirely — it opens
-a session switcher (fzf), letting you jump to any session, or type a name
-that doesn't match one to create it, without ever detaching to your shell.
-Cancelling (Esc) returns you to exactly where you were.
+a session switcher, a bordered popup the client draws itself (no external
+picker binary, no dependency), letting you jump to any session, or type a
+name that doesn't match one to create it, without ever detaching to your
+shell:
+
+| Keys | Action |
+| --- | --- |
+| Type | Filter sessions by name |
+| `↑` / `ctrl+p`, `↓` / `ctrl+n` | Move the selection |
+| `Enter` | Attach to the selected session, or create the typed name |
+| `ctrl+u` | Clear the filter |
+| `Esc` / `ctrl+c` | Cancel — you land back exactly where you were |
 
 This is a client-local action: it runs inside the same client process that
 is already bridging your terminal, not as a pane inside the session (unlike
-the popups above). That distinction matters for one thing: `katu join
+the popups above) — which is exactly why it doesn't need a session pane or
+an external binary the way the agent popups do. That distinction matters
+for one thing: `katu join
 <name>` or `katu start <name>` typed **inside** a session's shell cannot
 attach directly — that shell's process is a child of the *server*, not of
 the client holding your terminal, so there is no OS-level channel between
@@ -282,6 +293,5 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
 - **`katu join <name>` says nested sessions aren't supported** — you're
   running it from inside a session's shell, which has no way to reach
   the client bridging your terminal directly. Use `alt` `s` instead.
-- **The session switcher does nothing** — it needs `fzf` on `$PATH`.
 - **Where are errors logged?** — `~/.katu/server.log`; run with
   `KATU_LOG=debug` for detail.

@@ -43,7 +43,7 @@ Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 | `alt` `p`    | Toggle the scratch-shell popup          |
 | `alt` `a`    | Toggle the AI popup                     |
 | `alt` `u`    | Agent picker popup (fzf, jumps on enter) |
-| `alt` `s`    | Session switcher (fzf): pick a session, or type a new name to create one |
+| `alt` `s`    | Session switcher popup: pick a session, or type a new name to create one |
 | `prefix` `d` | Detach (session keeps running)          |
 | `prefix` `n` / `p` | Next / previous window            |
 | `prefix` `o` | Focus next pane                         |
@@ -56,7 +56,7 @@ A pane closes when its shell exits; the sibling pane takes over the space.
 
 ## Switching sessions
 
-`alt` `s` opens a session switcher (fzf) without ever detaching to your shell: pick an existing session, or type a name that doesn't match one to create and switch to it on the spot. Cancel (Esc) to stay where you were. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
+`alt` `s` opens a session switcher — a bordered popup the client draws itself (no external picker, no dependency) — without ever detaching to your shell: type to filter, arrows or `ctrl+p`/`ctrl+n` to move, Enter to pick or create, Esc to cancel and stay exactly where you were. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
 
 ## Status line
 
