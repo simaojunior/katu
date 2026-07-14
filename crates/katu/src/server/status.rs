@@ -1,24 +1,28 @@
 //! Status line themes.
 //!
-//! `shugyo` (default) ports the user's wezterm tab bar — window tabs with
-//! per-process Nerd Font icons and the pane's directory on the left; date,
-//! clock, battery, and session name on the right, in the IBM Carbon dark
-//! palette the wezterm theme resolves to.
+//! `katu` (default) is the project's own brand palette, laid out exactly
+//! like `shugyo`: window tabs with a per-process Nerd Font icon and the
+//! pane's directory on the left, date/clock/battery/session on the right.
+//!
+//! `shugyo` ports the user's wezterm tab bar in the IBM Carbon dark
+//! palette the wezterm theme resolves to — same layout as `katu`, different
+//! colors.
 //!
 //! `craftzdog` is a pixel-faithful clone of the user's tmux statusline
 //! (Solarized dark, flat color blocks, no separators): `session:window.pane`
 //! and username on the left, tabs in the middle, hostname on the right.
 //!
-//! Both need truecolor SGR support; `shugyo` also expects a Nerd Font. The
-//! `minimal` theme remains a dependency-free reverse-video bar for
-//! terminals without either.
+//! All three need truecolor SGR support; `katu` and `shugyo` also expect a
+//! Nerd Font. The `minimal` theme remains a dependency-free reverse-video
+//! bar for terminals without either.
 
 use super::render;
 
 /// Which status line to draw. Any unknown config value falls back to the
-/// default `shugyo` theme.
+/// default `katu` theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusTheme {
+    Katu,
     Shugyo,
     Craftzdog,
     Minimal,
@@ -30,8 +34,10 @@ impl StatusTheme {
             Self::Minimal
         } else if name.eq_ignore_ascii_case("craftzdog") {
             Self::Craftzdog
-        } else {
+        } else if name.eq_ignore_ascii_case("shugyo") {
             Self::Shugyo
+        } else {
+            Self::Katu
         }
     }
 }
@@ -54,6 +60,24 @@ mod carbon {
     pub const MANTLE: (u8, u8, u8) = (0x0d, 0x0d, 0x0d);
     /// Hardcoded separator from the wezterm config (catppuccin sapphire).
     pub const SEPARATOR: (u8, u8, u8) = (0x74, 0xc7, 0xec);
+}
+
+/// Katu's own brand palette. Jenipapo/Palha give the bar its high-contrast
+/// base; Urucum is the one accent, spent only on the active window and the
+/// session block, the way a tiling WM spends color on an active border;
+/// Mata and Ocre are support colors for everything that shouldn't compete
+/// with that accent (inactive tabs, separators, clock, battery).
+mod katu_palette {
+    /// Base background — a deep genipap-fruit black.
+    pub const JENIPAPO: (u8, u8, u8) = (0x1a, 0x1c, 0x19);
+    /// Base foreground — dried straw.
+    pub const PALHA: (u8, u8, u8) = (0xe5, 0xdf, 0xd3);
+    /// The one accent — annatto-seed red, spent on focus only.
+    pub const URUCUM: (u8, u8, u8) = (0xc8, 0x5a, 0x3c);
+    /// Support color — dark forest green, for inactive/idle state.
+    pub const MATA: (u8, u8, u8) = (0x4a, 0x6b, 0x53);
+    /// Support color — ochre, for status/attention that isn't the accent.
+    pub const OCRE: (u8, u8, u8) = (0xd9, 0xa0, 0x5b);
 }
 
 /// What the status line needs to know about one window tab.
@@ -226,23 +250,78 @@ fn local_time() -> (usize, String) {
     )
 }
 
-/// Draws the whole status row: tabs left, clock/battery/session right,
-/// on the mantle-colored bar. `popup_agent` flags an AI agent living in
-/// the (possibly hidden) popup.
-pub fn draw_shugyo(
+/// Colors for [`draw_tab_bar`]: the layout `katu` and `shugyo` share,
+/// recolored per theme. `waiting`/`busy`/`idle` are the AI agent marker
+/// colors, shown both per-window and for a hidden popup's agent.
+struct BarPalette {
+    base_bg: (u8, u8, u8),
+    active_text: (u8, u8, u8),
+    inactive_text: (u8, u8, u8),
+    zoom_badge: (u8, u8, u8),
+    separator: (u8, u8, u8),
+    waiting: (u8, u8, u8),
+    busy: (u8, u8, u8),
+    idle: (u8, u8, u8),
+    date: (u8, u8, u8),
+    clock_icon: (u8, u8, u8),
+    battery: (u8, u8, u8),
+    session_fg: (u8, u8, u8),
+}
+
+const KATU_PALETTE: BarPalette = BarPalette {
+    base_bg: katu_palette::JENIPAPO,
+    active_text: katu_palette::PALHA,
+    inactive_text: katu_palette::MATA,
+    zoom_badge: katu_palette::URUCUM,
+    separator: katu_palette::MATA,
+    waiting: katu_palette::OCRE,
+    busy: katu_palette::URUCUM,
+    idle: katu_palette::MATA,
+    date: katu_palette::OCRE,
+    clock_icon: katu_palette::MATA,
+    battery: katu_palette::MATA,
+    session_fg: katu_palette::URUCUM,
+};
+
+const SHUGYO_PALETTE: BarPalette = BarPalette {
+    base_bg: carbon::MANTLE,
+    active_text: carbon::SUBTEXT1,
+    inactive_text: carbon::SURFACE1,
+    zoom_badge: carbon::SAPPHIRE,
+    separator: carbon::SURFACE1,
+    waiting: carbon::YELLOW,
+    busy: carbon::RED,
+    idle: carbon::GREEN,
+    date: carbon::MAUVE,
+    clock_icon: carbon::SEPARATOR,
+    battery: carbon::GREEN,
+    session_fg: carbon::PINK,
+};
+
+/// Draws the whole status row: tabs left, clock/battery/session right.
+/// `popup_agent` flags an AI agent living in the (possibly hidden) popup.
+/// Shared layout for `katu` and `shugyo`; only the colors differ.
+fn draw_tab_bar(
     buf: &mut Vec<u8>,
     row: u16,
     cols: u16,
     session: &str,
     tabs: &[WindowTab],
     popup_agent: Option<crate::agents::AgentStatus>,
+    palette: &BarPalette,
 ) {
+    let agent_color = |agent: crate::agents::AgentStatus| match agent {
+        crate::agents::AgentStatus::Waiting => palette.waiting,
+        crate::agents::AgentStatus::Busy => palette.busy,
+        crate::agents::AgentStatus::Idle => palette.idle,
+    };
+
     let mut left = Vec::new();
     for (i, tab) in tabs.iter().enumerate() {
         let text_color = if tab.active {
-            carbon::SUBTEXT1
+            palette.active_text
         } else {
-            carbon::SURFACE1
+            palette.inactive_text
         };
         left.push(Segment::new(text_color, false, format!("  {}", i + 1)));
         let icon = process_icon(&tab.process);
@@ -253,47 +332,67 @@ pub fn draw_shugyo(
             format!(" {}", tab.cwd),
         ));
         if tab.active && tab.zoomed {
-            left.push(Segment::new(carbon::SAPPHIRE, true, " Z"));
+            left.push(Segment::new(palette.zoom_badge, true, " Z"));
         }
         // AI agent marker: the robot glyph colored by how much attention
         // the agent needs (waiting for input pops the most).
         if let Some(agent) = tab.agent {
-            let color = match agent {
-                crate::agents::AgentStatus::Waiting => carbon::YELLOW,
-                crate::agents::AgentStatus::Busy => carbon::RED,
-                crate::agents::AgentStatus::Idle => carbon::GREEN,
-            };
             // Trailing space: the glyph overflows its cell visually.
-            left.push(Segment::new(color, true, " \u{f06a9} "));
+            left.push(Segment::new(agent_color(agent), true, " \u{f06a9} "));
         }
-        left.push(Segment::new(carbon::SURFACE1, false, " ▕"));
+        left.push(Segment::new(palette.separator, false, " ▕"));
     }
 
     let (hour, clock) = local_time();
     let mut right = vec![
-        Segment::new(carbon::MAUVE, true, format!(" {CALENDAR}  {clock}")),
-        Segment::new(carbon::SEPARATOR, false, format!(" {}  ", TIME_ICONS[hour])),
+        Segment::new(palette.date, true, format!(" {CALENDAR}  {clock}")),
+        Segment::new(palette.clock_icon, false, format!(" {}  ", TIME_ICONS[hour])),
     ];
     if let Some((capacity, charging)) = battery() {
         right.push(Segment::new(
-            carbon::GREEN,
+            palette.battery,
             false,
             format!("{} ", battery_icon(capacity, charging)),
         ));
-        right.push(Segment::new(carbon::GREEN, true, format!("{capacity}% ")));
+        right.push(Segment::new(palette.battery, true, format!("{capacity}% ")));
     }
     if let Some(agent) = popup_agent {
-        let color = match agent {
-            crate::agents::AgentStatus::Waiting => carbon::YELLOW,
-            crate::agents::AgentStatus::Busy => carbon::RED,
-            crate::agents::AgentStatus::Idle => carbon::GREEN,
-        };
         // Trailing space: the glyph overflows its cell visually.
-        right.push(Segment::new(color, true, " \u{f06a9} "));
+        right.push(Segment::new(agent_color(agent), true, " \u{f06a9} "));
     }
-    right.push(Segment::new(carbon::PINK, true, format!("  󰍹  {session} ")));
+    right.push(Segment::new(
+        palette.session_fg,
+        true,
+        format!("  󰍹  {session} "),
+    ));
 
-    compose(buf, row, cols, carbon::MANTLE, &left, &right);
+    compose(buf, row, cols, palette.base_bg, &left, &right);
+}
+
+/// Katu's own brand-colored status bar. See [`draw_tab_bar`] for the
+/// layout; only the palette differs from `shugyo`.
+pub fn draw_katu(
+    buf: &mut Vec<u8>,
+    row: u16,
+    cols: u16,
+    session: &str,
+    tabs: &[WindowTab],
+    popup_agent: Option<crate::agents::AgentStatus>,
+) {
+    draw_tab_bar(buf, row, cols, session, tabs, popup_agent, &KATU_PALETTE);
+}
+
+/// Ports the user's wezterm tab bar (IBM Carbon dark). See [`draw_tab_bar`]
+/// for the layout; only the palette differs from `katu`.
+pub fn draw_shugyo(
+    buf: &mut Vec<u8>,
+    row: u16,
+    cols: u16,
+    session: &str,
+    tabs: &[WindowTab],
+    popup_agent: Option<crate::agents::AgentStatus>,
+) {
+    draw_tab_bar(buf, row, cols, session, tabs, popup_agent, &SHUGYO_PALETTE);
 }
 
 /// Draws a pixel-faithful clone of the user's tmux statusline: identity
@@ -477,6 +576,41 @@ mod tests {
             .collect();
         draw_shugyo(&mut buf, 29, 60, "s", &tabs, None);
         // The row is bounded: the right block starts within the 60 cols.
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains("\x1b[30;"), "right block positioned: {out:?}");
+    }
+
+    #[test]
+    fn katu_waiting_agent_marker_is_ocre_and_bold() {
+        let mut buf = Vec::new();
+        let mut with_agent = tab("claude", "katu", true);
+        with_agent.agent = Some(crate::agents::AgentStatus::Waiting);
+        draw_katu(&mut buf, 29, 120, "s", &[with_agent], None);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains('\u{f06a9}'), "robot glyph: {out:?}");
+        assert!(out.contains("38;2;217;160;91"), "ocre fg: {out:?}");
+    }
+
+    #[test]
+    fn katu_shows_tabs_session_and_brand_palette() {
+        let mut buf = Vec::new();
+        let tabs = [tab("nvim", "katu", true), tab("bash", "~", false)];
+        draw_katu(&mut buf, 29, 120, "backend-api", &tabs, None);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains("katu"), "{out:?}");
+        assert!(out.contains("backend-api"), "{out:?}");
+        assert!(out.contains("38;2;200;90;60"), "urucum session fg: {out:?}");
+        assert!(out.contains("48;2;26;28;25"), "jenipapo bg: {out:?}");
+        assert!(out.contains('▕'), "{out:?}");
+    }
+
+    #[test]
+    fn katu_long_tabs_never_overlap_the_right_side() {
+        let mut buf = Vec::new();
+        let tabs: Vec<_> = (0..20)
+            .map(|_| tab("bash", "very-long-dir-name", false))
+            .collect();
+        draw_katu(&mut buf, 29, 60, "s", &tabs, None);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains("\x1b[30;"), "right block positioned: {out:?}");
     }

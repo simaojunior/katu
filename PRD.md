@@ -11,7 +11,7 @@
 
 Crucially, Katu is built for the modern AI-assisted engineering workflow: it features native **AI Context Synchronization** and **AI Agent Management** through a strict Unix-philosophy approach, ensuring that your LLM assistant automatically switches its conversational context whenever you switch terminal sessions, and stays visible and reachable without ever leaving your current view — without bloating the core application.
 
-The name itself is Tupi-Guarani: *katu* means "good," "proper," or "well made" — the bar the tool has to clear before it earns a permanent place in a terminal used all day, every day.
+The name itself is Tupi-Guarani: *katu* means "good," "proper," or "well made" — the bar the tool has to clear before it earns a permanent place in a terminal used all day, every day. Katu's own default look (the `katu` status line theme, §4.6) carries this into a small brand palette: Jenipapo (`#1A1C19`) and Palha (`#E5DFD3`) for a high-contrast, legible base; Urucum (`#C85A3C`) as the one accent, spent only on the active window and session — the same restraint a tiling window manager gives an active border; Mata (`#4A6B53`) and Ocre (`#D9A05B`) as support colors for everything else, so nothing competes with that accent.
 
 ## 2. Target Audience
 * Backend and cloud software engineers who require robust, long-running terminal sessions for asynchronous processing and infrastructure management.
@@ -87,11 +87,12 @@ The status line is opt-in by default (`status_bar = "auto"`: hidden with one win
 
 | Theme | Description |
 | :--- | :--- |
-| `shugyo` (default) | A wezterm-style bar: window tabs with a per-process icon and the pane's directory on the left; date, clock, battery, and session name on the right. Truecolor + Nerd Font. |
+| `katu` (default) | Katu's own brand palette (§1 — Jenipapo/Palha base, Urucum accent, Mata/Ocre support colors), laid out the same as `shugyo`: window tabs with a per-process icon and the pane's directory on the left; date, clock, battery, and session name on the right. Truecolor + Nerd Font. |
+| `shugyo` | A wezterm-style bar in the IBM Carbon dark palette, same layout as `katu`. Truecolor + Nerd Font. |
 | `craftzdog` | A flat, Solarized-dark bar in the tradition of classic tmux status lines: `session:window.pane` and username on the left, tabs in the middle, hostname on the right. Truecolor only, no font requirements. |
 | `minimal` | A plain reverse-video bar with no color or font dependency. |
 
-Both truecolor themes also surface **AI Agent Management** state (§4.7): a window hosting an agent gets a marker colored by how urgently it needs attention.
+All truecolor themes also surface **AI Agent Management** state (§4.7): a window hosting an agent gets a marker colored by how urgently it needs attention.
 
 ### 4.7. AI Agent Management
 Beyond context injection, Katu is aware of AI agents (e.g., Claude Code) as first-class occupants of a session, not just processes that happen to be running in a pane.
@@ -123,7 +124,7 @@ Sessions are more than windows within a session: Katu supports moving between wh
 
 ```toml
 [ui]
-theme = "shugyo"          # shugyo | craftzdog | minimal
+theme = "katu"            # katu | shugyo | craftzdog | minimal
 status_bar = "auto"        # auto | visible | hidden
 
 [ai]
@@ -171,3 +172,4 @@ split_horizontal = "alt + -"
 | 1.7 | 2026-07-17 | Adds agent status notifications (`[ai] notify`, OSC 9, default on) so an agent transitioning to waiting is visible regardless of which window is focused or whether the status bar itself is shown. Idea came from comparing katu against herdr.dev, adapted to fit katu's existing agent-awareness. |
 | 1.8 | 2026-07-18 | Adds agent-aware `katu resurrect` (`[ai] resume_flag`, e.g. `--continue` for Claude Code): restored agent windows come back running the AI command again rather than a plain shell, and resume the actual conversation for the pane's restored directory when `resume_flag` is set. Off by default, since an unrecognized flag can stop an arbitrary configured AI command from starting at all. |
 | 1.9 | 2026-07-19 | Introduces the project's brand identity: the name's Tupi-Guarani etymology (§1) and a logo. |
+| 1.10 | 2026-07-19 | Adds a `katu` status line theme built from the brand palette (§1, §4.6) — now the default, with `shugyo` demoted to an alternate built-in theme sharing the same layout. |

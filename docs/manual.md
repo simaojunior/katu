@@ -199,7 +199,7 @@ The full file with every default:
 
 ```toml
 [ui]
-theme = "shugyo"        # shugyo | craftzdog | minimal
+theme = "katu"          # katu | shugyo | craftzdog | minimal
 status_bar = "auto"     # auto | visible | hidden
 
 [ai]
@@ -249,10 +249,14 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
 
 ### [ui] theme
 
-- `shugyo` (default) — a wezterm-style bar in the IBM Carbon dark palette:
-  window tabs with a per-process Nerd Font icon and the pane's directory
-  on the left; date, ticking clock, battery, and session name on the
-  right. Needs a Nerd Font and a truecolor terminal.
+- `katu` (default) — Katu's own brand palette (Jenipapo background, Palha
+  text, Urucum accent, Mata/Ocre supporting colors — see [Why
+  "Katu"](../README.md#why-katu)), laid out the same as `shugyo`: window
+  tabs with a per-process Nerd Font icon and the pane's directory on the
+  left; date, ticking clock, battery, and session name on the right.
+  Needs a Nerd Font and a truecolor terminal.
+- `shugyo` — a wezterm-style bar in the IBM Carbon dark palette, same
+  layout as `katu`.
 - `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux
   statusline: `session:window.pane` and username in flat color blocks on
   the left, window tabs in the middle (the active tab gets a two-tone
@@ -286,7 +290,7 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   unrecognized flag can stop an arbitrary configured AI command from
   starting at all, so this is opt-in rather than assumed.
 
-## Status line anatomy (shugyo)
+## Status line anatomy (katu / shugyo)
 
 ```
   1  tab.lua ▕  2  katu 󰚩 ▕            Sat 14:32:07   󰂀 76%  󰍹 backend-api

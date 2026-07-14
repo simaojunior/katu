@@ -24,7 +24,7 @@ impl Default for UiConfig {
         Self {
             // The themed status line (truecolor + Nerd Font icons);
             // set "minimal" for a plain reverse-video bar.
-            theme: "shugyo".into(),
+            theme: "katu".into(),
             status_bar: StatusBar::default(),
         }
     }
@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn defaults() {
         let config = Config::default();
-        assert_eq!(config.ui.theme, "shugyo");
+        assert_eq!(config.ui.theme, "katu");
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert!(config.ai.notify);

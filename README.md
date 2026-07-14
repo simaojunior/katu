@@ -82,9 +82,10 @@ to its existing `KATU_AI_CONTEXT` file automatically.
 
 ## Status line
 
-Three themes are available:
+Four themes ship with Katu:
 
-- `shugyo` (default) — a wezterm-style bar (IBM Carbon dark): window tabs on the left with a per-process Nerd Font icon and the pane's directory, and date, clock, battery, and session name on the right, refreshed every second. Needs a Nerd Font and a truecolor terminal.
+- `katu` (default) — Katu's own palette: Jenipapo (`#1A1C19`) background and Palha (`#E5DFD3`) text for a calm, high-contrast bar over long sessions; Urucum (`#C85A3C`) marks the active window and the session block, the same restraint a tiling WM gives an active border; Mata (`#4A6B53`) and Ocre (`#D9A05B`) carry inactive tabs, separators, and the clock/battery — support colors that never compete with the accent. Window tabs with a per-process Nerd Font icon and the pane's directory on the left; date, clock, battery, and session name on the right, refreshed every second. Needs a Nerd Font and a truecolor terminal.
+- `shugyo` — a wezterm-style bar (IBM Carbon dark), otherwise laid out the same as `katu`.
 - `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux statusline: `session:window.pane` and username in flat color blocks on the left, window tabs in the middle (the active tab gets a two-tone cream/yellow block), hostname on the right. No icons, no separators — plain truecolor only, no font requirements.
 - `minimal` — a plain reverse-video bar that works on any terminal.
 
@@ -147,7 +148,7 @@ Optional TOML file at `~/.config/katu/katu.toml`:
 
 ```toml
 [ui]
-theme = "shugyo"         # shugyo (icons + truecolor) | craftzdog (tmux-style) | minimal
+theme = "katu"           # katu (default) | shugyo | craftzdog (tmux-style) | minimal
 status_bar = "auto"      # auto | visible | hidden
 
 [ai]

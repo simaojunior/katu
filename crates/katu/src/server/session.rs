@@ -1776,6 +1776,14 @@ impl SessionActor {
                 self.active_window,
                 window.zoomed,
             ),
+            StatusTheme::Katu => status::draw_katu(
+                buf,
+                row,
+                self.size.0,
+                &self.shared.name,
+                &self.window_tabs(),
+                self.popup_agent_status(),
+            ),
             StatusTheme::Shugyo => status::draw_shugyo(
                 buf,
                 row,
