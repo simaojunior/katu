@@ -369,7 +369,10 @@ pub fn command(command: SessionCommand) -> Result<()> {
 /// Sends an attach-style request and bridges the terminal on success.
 fn attach_flow(request: Request) -> Result<()> {
     if std::env::var_os(ENV_SESSION).is_some() {
-        bail!("already inside a katu session; nested sessions are not supported");
+        bail!(
+            "already inside a katu session; press alt+s to switch (config: \
+             [bindings] session_switcher), or detach first with prefix+d"
+        );
     }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         bail!("attaching requires an interactive terminal");
@@ -380,6 +383,19 @@ fn attach_flow(request: Request) -> Result<()> {
         Response::Attached { name, created: _ } => attach::bridge(stream, &name),
         Response::Error { message } => bail!(message),
         _ => bail!("unexpected server response"),
+    }
+}
+
+/// Session names for the switcher popup; empty (not an error) when the
+/// server isn't running, so the picker still offers "create a new one."
+fn session_names() -> Result<Vec<String>> {
+    let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+        return Ok(Vec::new());
+    };
+    send_request(&mut stream, &Request::List)?;
+    match read_response(&mut stream)? {
+        Response::Sessions { sessions } => Ok(sessions.into_iter().map(|s| s.name).collect()),
+        _ => Ok(Vec::new()),
     }
 }
 

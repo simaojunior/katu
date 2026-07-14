@@ -43,6 +43,7 @@ Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 | `alt` `p`    | Toggle the scratch-shell popup          |
 | `alt` `a`    | Toggle the AI popup                     |
 | `alt` `u`    | Agent picker popup (fzf, jumps on enter) |
+| `alt` `s`    | Session switcher (fzf): pick a session, or type a new name to create one |
 | `prefix` `d` | Detach (session keeps running)          |
 | `prefix` `n` / `p` | Next / previous window            |
 | `prefix` `o` | Focus next pane                         |
@@ -52,6 +53,10 @@ Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
 Every action is rebindable (see Configuration): values take the form `alt + <key>` or `prefix + <key>`. Case matters for Alt (`alt + H` is Alt+Shift+h); `alt + [`, `alt + ]`, and `alt + O` are reserved by terminal escape sequences.
 
 A pane closes when its shell exits; the sibling pane takes over the space.
+
+## Switching sessions
+
+`alt` `s` opens a session switcher (fzf) without ever detaching to your shell: pick an existing session, or type a name that doesn't match one to create and switch to it on the spot. Cancel (Esc) to stay where you were. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
 
 ## Status line
 
@@ -142,6 +147,7 @@ scrollback = "alt + y"
 popup = "alt + p"
 agent_popup = "alt + a"
 agent_picker = "alt + u"
+session_switcher = "alt + s"
 ```
 
 `$KATU_CONFIG` overrides the config file path. Run `katu reload` to apply

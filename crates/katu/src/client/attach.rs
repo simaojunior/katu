@@ -1,17 +1,17 @@
 //! Bridges the local terminal to an attached session: raw mode, stdin
-//! forwarding with prefix-key commands (detach, splits, windows), SIGWINCH
-//! resize forwarding, and rendered output.
+//! forwarding with prefix-key commands (detach, splits, windows, session
+//! switching), SIGWINCH resize forwarding, and rendered output.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::Thread;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use katu_core::config::{Bindings, Config};
 use katu_core::keys::{self, KeyBinding};
-use katu_core::protocol::{frame, Direction, SessionCommand};
+use katu_core::protocol::{frame, Direction, Request, Response, SessionCommand};
 
 /// Fallback prefix (Ctrl+Space) when the configured binding can't be parsed.
 const DEFAULT_PREFIX: u8 = 0x00;
@@ -19,6 +19,7 @@ const DEFAULT_PREFIX: u8 = 0x00;
 struct KeyMap {
     prefix: u8,
     detach: KeyBinding,
+    session_switcher: KeyBinding,
     prefixed: HashMap<u8, SessionCommand>,
     /// Alt+key chords; terminals send them as ESC followed by the key.
     alt: HashMap<u8, SessionCommand>,
@@ -76,6 +77,8 @@ impl KeyMap {
         Self {
             prefix: keys::parse_prefix(&bindings.prefix).unwrap_or(DEFAULT_PREFIX),
             detach: keys::parse_binding(&bindings.detach).unwrap_or(KeyBinding::Prefixed(b'd')),
+            session_switcher: keys::parse_binding(&bindings.session_switcher)
+                .unwrap_or(KeyBinding::Alt(b's')),
             prefixed,
             alt,
         }
@@ -118,48 +121,189 @@ impl Drop for RawModeGuard {
     }
 }
 
+/// Why the current connection's read loop ended, set by `forward_stdin`
+/// before it shuts the connection down, and consumed by the main loop in
+/// [`bridge`] to decide what happens next.
+enum EndReason {
+    Detach,
+    Switch,
+}
+
+/// Bridges the terminal to a session, and to further sessions if the user
+/// switches (§ `alt+s`) — the whole point of a switch is that it never
+/// returns control to the shell the way a real detach does. The stdin and
+/// resize threads are spawned once and outlive any number of switches:
+/// they always send through whatever `writer` currently holds, so a
+/// switch only needs to replace that socket and let the main loop start
+/// reading the new one.
 pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
     let config = Config::load().unwrap_or_default();
-    let keymap = KeyMap::from_bindings(&config.bindings);
-
-    let detached = Arc::new(AtomicBool::new(false));
+    let keymap = Arc::new(KeyMap::from_bindings(&config.bindings));
     let writer = Arc::new(Mutex::new(stream.try_clone()?));
-    let mut reader = stream;
+    let end_reason: Arc<Mutex<Option<EndReason>>> = Arc::new(Mutex::new(None));
+    let stdin_thread: Arc<Mutex<Option<Thread>>> = Arc::new(Mutex::new(None));
 
-    let raw_mode = RawModeGuard::enable()?;
+    let _raw_mode = RawModeGuard::enable()?;
 
     {
         let writer = Arc::clone(&writer);
-        let detached = Arc::clone(&detached);
-        std::thread::spawn(move || forward_stdin(&writer, &detached, &keymap));
+        let keymap = Arc::clone(&keymap);
+        let end_reason = Arc::clone(&end_reason);
+        let stdin_thread = Arc::clone(&stdin_thread);
+        std::thread::spawn(move || forward_stdin(&writer, &keymap, &end_reason, &stdin_thread));
     }
     {
         let writer = Arc::clone(&writer);
         std::thread::spawn(move || forward_resizes(&writer));
     }
 
-    // Server → stdout until the session ends or we detach.
+    let mut reader = stream;
+    let mut current = session_name.to_string();
+    loop {
+        pump_output(&mut reader);
+        let reason = end_reason.lock().expect("end reason lock poisoned").take();
+        match reason {
+            None => {
+                println!("\n[katu] session '{current}' ended");
+                return Ok(());
+            }
+            Some(EndReason::Detach) => {
+                println!("\n[katu] detached from '{current}'");
+                return Ok(());
+            }
+            Some(EndReason::Switch) => {
+                let _ = crossterm::terminal::disable_raw_mode();
+                let target = pick_session(&current).unwrap_or_else(|| current.clone());
+                let _ = crossterm::terminal::enable_raw_mode();
+                match reconnect(&target) {
+                    Ok(new_stream) => {
+                        let Ok(clone) = new_stream.try_clone() else {
+                            println!("\n[katu] failed to switch to '{target}'");
+                            return Ok(());
+                        };
+                        *writer.lock().expect("writer lock poisoned") = clone;
+                        reader = new_stream;
+                        current = target;
+                        if let Some(thread) = stdin_thread
+                            .lock()
+                            .expect("stdin thread lock poisoned")
+                            .as_ref()
+                        {
+                            thread.unpark();
+                        }
+                    }
+                    Err(err) => {
+                        println!("\n[katu] couldn't switch to '{target}': {err:#}");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Server → stdout until the connection ends (session over, detach, or a
+/// switch shutting it down deliberately).
+fn pump_output(reader: &mut UnixStream) {
     let mut stdout = std::io::stdout();
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => return,
             Ok(n) => {
                 if stdout.write_all(&buf[..n]).is_err() {
-                    break;
+                    return;
                 }
                 let _ = stdout.flush();
             }
         }
     }
+}
 
-    drop(raw_mode);
-    if detached.load(Ordering::SeqCst) {
-        println!("\n[katu] detached from '{session_name}'");
-    } else {
-        println!("\n[katu] session '{session_name}' ended");
+/// Runs the session-switcher popup (fzf, using the real terminal directly
+/// — this is a client-local action, not a session pane): pick an existing
+/// session, or type a name that doesn't match one to create it on the
+/// spot. `None` means cancelled; the caller falls back to `current`.
+fn pick_session(current: &str) -> Option<String> {
+    let sessions = super::session_names().unwrap_or_default();
+    let mut input = String::new();
+    for name in &sessions {
+        if name == current {
+            input.push_str(&format!("{name} (current)\n"));
+        } else {
+            input.push_str(&format!("{name}\n"));
+        }
     }
-    Ok(())
+    let mut fzf = std::process::Command::new("fzf")
+        .args(["--print-query", "--header", "switch or create a session"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    {
+        // Taking (not just borrowing) the handle drops it, and with it our
+        // end of the pipe, at the end of this block — fzf won't see EOF
+        // on the candidate list otherwise, and hangs forever.
+        let mut stdin = fzf.stdin.take()?;
+        stdin.write_all(input.as_bytes()).ok()?;
+    }
+    let output = fzf.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let query = lines.next().unwrap_or("").trim();
+    let selected = lines
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or("");
+    if !selected.is_empty() {
+        Some(selected.to_string())
+    } else if !query.is_empty() && katu_core::validate_session_name(query).is_ok() {
+        Some(query.to_string())
+    } else {
+        None
+    }
+}
+
+/// Connects to the server and attaches to `target`. `Request::Attach`
+/// only ever creates the *default* session (a bare `katu`); a named
+/// target that doesn't exist yet is rejected, so a picker pick of a
+/// brand-new name falls back to `Request::Start` — same two-step the
+/// picker's own "create" affordance implies.
+fn reconnect(target: &str) -> Result<UnixStream> {
+    let (cols, rows) = super::terminal_size();
+    let cwd = super::current_dir();
+
+    let mut stream = UnixStream::connect(katu_core::paths::socket_path())
+        .context("the katu server is not running")?;
+    let attach = Request::Attach {
+        name: Some(target.to_string()),
+        cwd: cwd.clone(),
+        cols,
+        rows,
+    };
+    super::send_request(&mut stream, &attach)?;
+    match super::read_response(&mut stream)? {
+        Response::Attached { .. } => return Ok(stream),
+        Response::Error { .. } => {} // likely "no session named …"; try creating it
+        _ => anyhow::bail!("unexpected server response"),
+    }
+
+    let mut stream = UnixStream::connect(katu_core::paths::socket_path())
+        .context("the katu server is not running")?;
+    let start = Request::Start {
+        name: target.to_string(),
+        cwd,
+        cols,
+        rows,
+        detached: false,
+        agent: false,
+    };
+    super::send_request(&mut stream, &start)?;
+    match super::read_response(&mut stream)? {
+        Response::Attached { .. } => Ok(stream),
+        Response::Error { message } => anyhow::bail!(message),
+        _ => anyhow::bail!("unexpected server response"),
+    }
 }
 
 /// What the input scanner decided to do with a span of stdin bytes,
@@ -169,6 +313,7 @@ enum Action {
     Forward(Vec<u8>),
     Command(SessionCommand),
     Detach,
+    SwitchSession,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +385,8 @@ impl InputScanner {
                 self.pending_prefix = false;
                 if keymap.detach == KeyBinding::Prefixed(byte) {
                     command(&mut actions, &mut out, Action::Detach);
+                } else if keymap.session_switcher == KeyBinding::Prefixed(byte) {
+                    command(&mut actions, &mut out, Action::SwitchSession);
                 } else if let Some(cmd) = keymap.prefixed_command(byte) {
                     command(&mut actions, &mut out, Action::Command(cmd));
                 } else {
@@ -299,6 +446,11 @@ impl InputScanner {
                     i += 2;
                     continue;
                 }
+                if keymap.session_switcher == KeyBinding::Alt(next) {
+                    command(&mut actions, &mut out, Action::SwitchSession);
+                    i += 2;
+                    continue;
+                }
                 if let Some(cmd) = keymap.alt_command(next) {
                     command(&mut actions, &mut out, Action::Command(cmd));
                     i += 2;
@@ -318,9 +470,19 @@ impl InputScanner {
     }
 }
 
-/// Forwards stdin to the server, intercepting prefix sequences and Alt
-/// chords while passing terminal escape sequences through untouched.
-fn forward_stdin(writer: &Mutex<UnixStream>, detached: &AtomicBool, keymap: &KeyMap) {
+/// Forwards stdin to the server, intercepting prefix sequences, Alt
+/// chords, and the session switcher, while passing terminal escape
+/// sequences through untouched. Runs for the whole client lifetime: a
+/// switch parks this thread (not returns) until [`bridge`] has attached
+/// the new session and unparks it, so no stdin bytes are lost or raced
+/// between the old and new connections.
+fn forward_stdin(
+    writer: &Mutex<UnixStream>,
+    keymap: &KeyMap,
+    end_reason: &Mutex<Option<EndReason>>,
+    stdin_thread: &Mutex<Option<Thread>>,
+) {
+    *stdin_thread.lock().expect("stdin thread lock poisoned") = Some(std::thread::current());
     let mut stdin = std::io::stdin();
     let mut buf = [0u8; 4096];
     let mut scanner = InputScanner::default();
@@ -329,34 +491,50 @@ fn forward_stdin(writer: &Mutex<UnixStream>, detached: &AtomicBool, keymap: &Key
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
+        let mut switching = false;
         for action in scanner.scan(keymap, &buf[..n]) {
-            let sent = match action {
-                Action::Forward(bytes) => send_frame(writer, &frame::encode(frame::STDIN, &bytes)),
-                Action::Command(command) => match serde_json::to_vec(&command) {
-                    Ok(payload) => send_frame(writer, &frame::encode(frame::COMMAND, &payload)),
-                    Err(_) => Ok(()),
-                },
+            match action {
+                // A dead writer (mid-switch, or the connection just ended)
+                // isn't fatal here — only stdin itself closing is.
+                Action::Forward(bytes) => {
+                    let _ = send_frame(writer, &frame::encode(frame::STDIN, &bytes));
+                }
+                Action::Command(command) => {
+                    if let Ok(payload) = serde_json::to_vec(&command) {
+                        let _ = send_frame(writer, &frame::encode(frame::COMMAND, &payload));
+                    }
+                }
                 Action::Detach => {
-                    detach(writer, detached);
+                    *end_reason.lock().expect("end reason lock poisoned") = Some(EndReason::Detach);
+                    shutdown_writer(writer);
                     return;
                 }
-            };
-            if sent.is_err() {
-                return;
+                Action::SwitchSession => {
+                    *end_reason.lock().expect("end reason lock poisoned") = Some(EndReason::Switch);
+                    shutdown_writer(writer);
+                    switching = true;
+                }
             }
+            if switching {
+                break; // any further actions in this chunk are dropped
+            }
+        }
+        if switching {
+            std::thread::park();
         }
     }
 }
 
-fn detach(writer: &Mutex<UnixStream>, detached: &AtomicBool) {
-    detached.store(true, Ordering::SeqCst);
-    let _ = send_frame(writer, &frame::encode(frame::DETACH, &[]));
+fn shutdown_writer(writer: &Mutex<UnixStream>) {
     if let Ok(stream) = writer.lock() {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
-/// Forwards terminal resizes to the server on SIGWINCH.
+/// Forwards terminal resizes to the server on SIGWINCH. Runs for the
+/// whole client lifetime; a send failure (e.g. mid-switch, momentarily no
+/// live connection) is not fatal — the next resize after reconnecting
+/// will succeed.
 fn forward_resizes(writer: &Mutex<UnixStream>) {
     let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGWINCH])
     else {
@@ -364,9 +542,7 @@ fn forward_resizes(writer: &Mutex<UnixStream>) {
     };
     for _ in signals.forever() {
         if let Ok((cols, rows)) = crossterm::terminal::size() {
-            if send_frame(writer, &frame::encode_resize(cols, rows)).is_err() {
-                return;
-            }
+            let _ = send_frame(writer, &frame::encode_resize(cols, rows));
         }
     }
 }
@@ -385,6 +561,7 @@ mod tests {
         let keymap = KeyMap::from_bindings(&Bindings::default());
         assert_eq!(keymap.prefix, 0x00);
         assert_eq!(keymap.detach, KeyBinding::Prefixed(b'd'));
+        assert_eq!(keymap.session_switcher, KeyBinding::Alt(b's'));
         // Alt chords (wezterm keys.lua).
         assert_eq!(
             keymap.alt_command(b'\\'),
@@ -533,6 +710,32 @@ mod tests {
     fn prefix_detach_still_works() {
         let mut scanner = InputScanner::default();
         assert_eq!(scan(&mut scanner, b"\x00d"), vec![Action::Detach]);
+    }
+
+    #[test]
+    fn alt_s_triggers_session_switch() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(scan(&mut scanner, b"\x1bs"), vec![Action::SwitchSession]);
+    }
+
+    #[test]
+    fn switch_action_flushes_typed_ahead_input_first() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"echo hi\x1bs"),
+            vec![Action::Forward(b"echo hi".to_vec()), Action::SwitchSession,]
+        );
+    }
+
+    #[test]
+    fn prefix_session_switcher_also_works() {
+        let bindings = Bindings {
+            session_switcher: "prefix + s".into(),
+            ..Bindings::default()
+        };
+        let keymap = KeyMap::from_bindings(&bindings);
+        let mut scanner = InputScanner::default();
+        assert_eq!(scanner.scan(&keymap, b"\x00s"), vec![Action::SwitchSession]);
     }
 
     #[test]

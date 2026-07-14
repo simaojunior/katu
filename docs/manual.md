@@ -77,6 +77,7 @@ Two kinds of bindings exist:
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
 | `alt` `u` | Open the agent picker popup | `agent_picker` |
+| `alt` `s` | Open the session switcher | `session_switcher` |
 | `prefix` `d` | Detach; the session keeps running | `detach` |
 | `prefix` `n` / `p` | Next / previous window | `window_next` / `window_prev` |
 | `prefix` `o` | Focus the next pane | `pane_focus_next` |
@@ -97,6 +98,23 @@ badge. While it is open, katu handles these keys instead of the shell:
 | `q`, `Esc`, `G`, or scrolling past the bottom | Return to live view |
 
 Any workspace command (split, window switch, …) also leaves scrollback view.
+
+### Session switching
+
+`alt` `y` is scrollback; `alt` `s` is a different thing entirely — it opens
+a session switcher (fzf), letting you jump to any session, or type a name
+that doesn't match one to create it, without ever detaching to your shell.
+Cancelling (Esc) returns you to exactly where you were.
+
+This is a client-local action: it runs inside the same client process that
+is already bridging your terminal, not as a pane inside the session (unlike
+the popups above). That distinction matters for one thing: `katu join
+<name>` or `katu start <name>` typed **inside** a session's shell cannot
+attach directly — that shell's process is a child of the *server*, not of
+the client holding your terminal, so there is no OS-level channel between
+them for one to tell the other "switch now." Use `alt` `s` (or your
+`session_switcher` binding) instead; the error message for the direct
+attempt points here too.
 
 ### Rebinding
 
@@ -154,6 +172,7 @@ scrollback = "alt + y"
 popup = "alt + p"
 agent_popup = "alt + a"
 agent_picker = "alt + u"
+session_switcher = "alt + s"
 ```
 
 Run `katu reload` to apply changes to a running server without killing any
@@ -260,5 +279,9 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
   then start again.
 - **A full-screen app looks garbled** — press `ctrl+l` in that pane to
   repaint; please report what caused it.
+- **`katu join <name>` says nested sessions aren't supported** — you're
+  running it from inside a session's shell, which has no way to reach
+  the client bridging your terminal directly. Use `alt` `s` instead.
+- **The session switcher does nothing** — it needs `fzf` on `$PATH`.
 - **Where are errors logged?** — `~/.katu/server.log`; run with
   `KATU_LOG=debug` for detail.

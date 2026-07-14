@@ -1,10 +1,10 @@
 # Product Requirements Document (PRD)
 
 **Product Name:** Katu
-**Document Version:** 1.3
+**Document Version:** 1.4
 **Status:** Living document — updated after each shipped milestone (see [Version History](#version-history))
 
-> v1.2 was frozen the day development started and never described anything built since. v1.3 folds the shipped v0.2–v0.4 work (windows, panes, status themes, AI agent management, config reload) into the requirements instead of leaving them undocumented outside [docs/manual.md](docs/manual.md). This is now the source of truth for *what katu does*; the manual stays the source of truth for *exact keybindings and config syntax*.
+> v1.2 was frozen the day development started and never described anything built since. v1.3 folded the shipped v0.2–v0.4 work (windows, panes, status themes, AI agent management, config reload) into the requirements instead of leaving them undocumented outside [docs/manual.md](docs/manual.md). v1.4 adds session switching. This is now the source of truth for *what katu does*; the manual stays the source of truth for *exact keybindings and config syntax*.
 
 ## 1. Executive Summary
 **Katu** is a modern, minimalist terminal multiplexer designed to replace legacy tools like `tmux`. It eliminates cognitive overload by replacing cryptic flags with semantic verbs, offering a frictionless user experience. Drawing inspiration from Japanese principles like *Kanso* (simplicity), *Shugyō* (disciplined focus), and *Yaoki* (resilience), Katu acts as an invisible yet unbreakable backbone for asynchronous backend processes.
@@ -100,6 +100,12 @@ Beyond context injection, Katu is aware of AI agents (e.g., Claude Code) as firs
 * **Status Line Awareness:** Any window or popup hosting an agent shows a marker colored by state — most urgently, whether it is *waiting for your input* — so attention-worthy agents are visible without opening the picker.
 * **Scratch Popup:** `alt + p` gives the same floating-pane mechanism for a plain shell, independent of the AI popup — both can be summoned and hidden independently.
 
+### 4.8. Session Switching
+Sessions are more than windows within a session: Katu supports moving between whole sessions without ever dropping back to the shell.
+
+* **Session Switcher:** `alt + s` opens an fzf picker (client-side, not a session pane) listing every session; picking one — or typing a name that doesn't match one — attaches to it immediately in the same terminal. Cancelling returns you to exactly where you were, mid-command-line included.
+* **Architectural Constraint:** a session's shell is a child of the *server*, not of the client bridging a given terminal, so a command typed inside one session's pane (e.g. `katu join other`) cannot reattach that terminal directly — there is no OS-level channel between them. Katu surfaces this honestly: the CLI's error for that case points at `alt + s` rather than pretending to support nested attachment.
+
 ---
 
 ## 5. Non-Functional Requirements
@@ -157,3 +163,4 @@ split_horizontal = "alt + -"
 | :--- | :--- | :--- |
 | 1.2 | 2026-07-10 | Original vision doc: sessions, CLI, AI context injection, config, client-server architecture. |
 | 1.3 | 2026-07-13 | Documents the shipped v0.2–v0.4 work: windows/panes/zoom/resize/scrollback, swappable status themes, AI agent management (popups, picker, discovery), config hot reload (`katu reload`), and shell completions. |
+| 1.4 | 2026-07-14 | Adds session switching (`alt + s`): an fzf picker that attaches to any session — existing or brand-new — without detaching, plus the architectural note on why in-pane `katu join` can't do this directly. |

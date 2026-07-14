@@ -93,6 +93,9 @@ pub struct Bindings {
     pub agent_popup: String,
     /// Open the agent picker popup (`katu agents --pick`).
     pub agent_picker: String,
+    /// Opens an interactive session switcher (fzf): pick an existing
+    /// session, or type a new name to create and switch to it on the spot.
+    pub session_switcher: String,
 }
 
 impl Default for Bindings {
@@ -125,6 +128,7 @@ impl Default for Bindings {
             popup: "alt + p".into(),
             agent_popup: "alt + a".into(),
             agent_picker: "alt + u".into(),
+            session_switcher: "alt + s".into(),
         }
     }
 }
