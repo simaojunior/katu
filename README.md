@@ -56,7 +56,7 @@ A pane closes when its shell exits; the sibling pane takes over the space.
 
 ## Switching sessions
 
-`alt` `s` opens a session switcher — a bordered popup the client draws itself (no external picker, no dependency) — without ever detaching to your shell: type to filter, arrows or `ctrl+p`/`ctrl+n` to move, Enter to pick or create, Esc to cancel and stay exactly where you were. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
+`alt` `s` opens a session switcher — a bordered popup the client draws itself (no external picker, no dependency) — without ever detaching to your shell: type to filter, arrows or `ctrl+p`/`ctrl+n` to move, Enter to act on whatever's highlighted, Esc to cancel and stay exactly where you were. "Create a new session" only ever appears as its own explicit row below any matches — typing an existing session's name never risks silently duplicating it, and creating one always shows exactly what will happen before you press Enter. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
 
 ## Status line
 

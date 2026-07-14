@@ -103,17 +103,23 @@ Any workspace command (split, window switch, …) also leaves scrollback view.
 
 `alt` `y` is scrollback; `alt` `s` is a different thing entirely — it opens
 a session switcher, a bordered popup the client draws itself (no external
-picker binary, no dependency), letting you jump to any session, or type a
-name that doesn't match one to create it, without ever detaching to your
-shell:
+picker binary, no dependency), letting you jump to any session, or create
+one, without ever detaching to your shell:
 
 | Keys | Action |
 | --- | --- |
 | Type | Filter sessions by name |
 | `↑` / `ctrl+p`, `↓` / `ctrl+n` | Move the selection |
-| `Enter` | Attach to the selected session, or create the typed name |
+| `Enter` | Act on whatever's highlighted |
 | `ctrl+u` | Clear the filter |
 | `Esc` / `ctrl+c` | Cancel — you land back exactly where you were |
+
+"Create a new session" is never an implicit fallback — it only ever shows
+up as its own row, labeled `+ create "name"`, below any sessions your
+query matches. Typing an existing session's exact name shows only that
+session (attaching is unambiguous); typing something that partially
+matches one *and* would be a valid new name shows both, so you always see
+what Enter is about to do before you press it.
 
 This is a client-local action: it runs inside the same client process that
 is already bridging your terminal, not as a pane inside the session (unlike
