@@ -198,6 +198,7 @@ status_bar = "auto"     # auto | visible | hidden
 [ai]
 context_directory = "~/.katu/ai-contexts/"
 command = "claude"      # launched by `katu ai` and prefix + a
+notify = true           # OSC 9 notification when an agent starts waiting on you
 
 [bindings]
 prefix = "ctrl+space"
@@ -266,6 +267,10 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   read and write it. Files are created with mode 600.
 - `command` — what `katu ai` and `prefix + a` launch. Arguments are
   allowed: `command = "claude --continue"`.
+- `notify` (default `true`) — sends an OSC 9 terminal notification when an
+  agent transitions to waiting for you. Needs a terminal that supports
+  OSC 9 (iTerm2, wezterm, kitty, foot); unsupported terminals just ignore
+  it, so this is safe to leave on.
 
 ## Status line anatomy (shugyo)
 
@@ -292,6 +297,9 @@ The right side shows the date and clock (updates every second), battery
 - `katu agents` needs the AI CLI to support `agents --json`
   (Claude Code ≥ 2.1.139); `--pick` also needs `fzf`.
 - The status line's agent markers refresh every 5 seconds.
+- An agent transitioning to waiting also sends a terminal notification
+  (`[ai] notify`, on by default) regardless of which window you're
+  looking at or whether the status bar itself is visible.
 
 ## Environment variables
 

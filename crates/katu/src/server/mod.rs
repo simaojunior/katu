@@ -350,6 +350,7 @@ fn reload_config(state: &Arc<State>) -> Response {
     let status_bar = new_config.ui.status_bar;
     let theme = status::StatusTheme::from_name(&new_config.ui.theme);
     let ai_command = new_config.ai.command.clone();
+    let notify = new_config.ai.notify;
     *state.config.write().expect("config lock poisoned") = new_config;
 
     let handles: Vec<SessionHandle> = {
@@ -358,7 +359,7 @@ fn reload_config(state: &Arc<State>) -> Response {
         sessions.values().cloned().collect()
     };
     for handle in &handles {
-        handle.reload(status_bar, theme, ai_command.clone());
+        handle.reload(status_bar, theme, ai_command.clone(), notify);
     }
     info!(sessions = handles.len(), "config reloaded");
     Response::Ok {
@@ -395,6 +396,7 @@ async fn resurrect_sessions(state: &Arc<State>, cols: u16, rows: u16) -> Respons
             config.ui.status_bar,
             status::StatusTheme::from_name(&config.ui.theme),
             config.ai.command.clone(),
+            config.ai.notify,
             state.exit_tx.clone(),
         ) {
             Ok(handle) => {
@@ -442,6 +444,7 @@ fn create_session(
         status::StatusTheme::from_name(&config.ui.theme),
         config.ai.command,
         agent,
+        config.ai.notify,
         state.exit_tx.clone(),
     )?;
     state

@@ -177,6 +177,24 @@ pub fn draw_selection(
     }
 }
 
+/// Builds an OSC 9 terminal notification (`ESC ] 9 ; <message> BEL`), the
+/// same terminal-native mechanism iTerm2/wezterm/kitty/foot use — it flows
+/// straight through the render stream with no client-side plumbing,
+/// exactly like the OSC 52 clipboard escape copy mode already sends. Any
+/// embedded BEL/ESC in `message` is stripped so it can't prematurely
+/// terminate or escape the sequence.
+pub fn osc9_notify(message: &str) -> Vec<u8> {
+    let sanitized: String = message
+        .chars()
+        .filter(|c| *c != '\x07' && *c != '\x1b')
+        .collect();
+    let mut buf = Vec::with_capacity(sanitized.len() + 8);
+    buf.extend_from_slice(b"\x1b]9;");
+    buf.extend_from_slice(sanitized.as_bytes());
+    buf.push(0x07);
+    buf
+}
+
 /// Places the terminal cursor where the active pane's cursor is and
 /// mirrors that pane's cursor visibility.
 pub fn place_cursor(buf: &mut Vec<u8>, screen: &Screen, rect: Rect) {
@@ -337,5 +355,16 @@ mod tests {
         place_cursor(&mut buf, parser.screen(), rect);
         // Pane cursor is at (0, 2); on screen that is row 2, col 7 → "3;8H".
         assert!(render(&buf).contains("\x1b[3;8H"));
+    }
+
+    #[test]
+    fn osc9_notify_wraps_the_message() {
+        assert_eq!(osc9_notify("agent needs you"), b"\x1b]9;agent needs you\x07");
+    }
+
+    #[test]
+    fn osc9_notify_strips_embedded_control_bytes() {
+        let seq = osc9_notify("break\x07out\x1bhere");
+        assert_eq!(seq, b"\x1b]9;breakouthere\x07");
     }
 }

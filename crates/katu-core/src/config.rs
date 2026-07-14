@@ -47,6 +47,10 @@ pub struct AiConfig {
     pub context_directory: String,
     /// Command `katu ai` and the agent-window binding launch.
     pub command: String,
+    /// Sends an OSC 9 terminal notification when an agent transitions to
+    /// "waiting for you" — the status you'd otherwise only see by looking
+    /// at the status bar.
+    pub notify: bool,
 }
 
 impl Default for AiConfig {
@@ -54,6 +58,7 @@ impl Default for AiConfig {
         Self {
             context_directory: "~/.katu/ai-contexts/".into(),
             command: "claude".into(),
+            notify: true,
         }
     }
 }
@@ -202,6 +207,7 @@ mod tests {
         assert_eq!(config.ui.theme, "shugyo");
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
+        assert!(config.ai.notify);
         assert_eq!(config.bindings.prefix, "ctrl+space");
         assert_eq!(config.bindings.split_vertical, r"alt + \");
         assert_eq!(config.bindings.window_new, "alt + n");

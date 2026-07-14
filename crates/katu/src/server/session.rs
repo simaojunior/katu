@@ -117,6 +117,7 @@ pub enum SessionMsg {
         status_bar: StatusBar,
         theme: StatusTheme,
         ai_command: String,
+        notify: bool,
     },
     Kill,
 }
@@ -161,12 +162,13 @@ impl SessionHandle {
     }
 
     /// Applies a reloaded config: new status bar visibility, status theme,
-    /// and AI command, effective on the next render.
-    pub fn reload(&self, status_bar: StatusBar, theme: StatusTheme, ai_command: String) {
+    /// AI command, and notification toggle, effective on the next render.
+    pub fn reload(&self, status_bar: StatusBar, theme: StatusTheme, ai_command: String, notify: bool) {
         let _ = self.msg_tx.send(SessionMsg::ConfigChanged {
             status_bar,
             theme,
             ai_command,
+            notify,
         });
     }
 
@@ -249,6 +251,7 @@ pub fn spawn(
     theme: StatusTheme,
     ai_command: String,
     agent_first: bool,
+    notify: bool,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
 ) -> Result<SessionHandle> {
     let ai_context_path = ai_context_dir.join(format!("{name}.json"));
@@ -285,6 +288,8 @@ pub fn spawn(
         output_tx,
         msg_tx: msg_tx.clone(),
         exit_tx,
+        notify,
+        agent_notify_state: HashMap::new(),
     };
     let area = actor.pane_area();
     let program = agent_first.then(|| actor.ai_command.clone());
@@ -312,6 +317,7 @@ pub fn restore(
     status_bar: StatusBar,
     theme: StatusTheme,
     ai_command: String,
+    notify: bool,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
 ) -> Result<SessionHandle> {
     let name = snapshot.name;
@@ -352,6 +358,8 @@ pub fn restore(
         output_tx,
         msg_tx: msg_tx.clone(),
         exit_tx,
+        notify,
+        agent_notify_state: HashMap::new(),
     };
 
     for window_snapshot in &snapshot.windows {
@@ -611,6 +619,11 @@ struct SessionActor {
     output_tx: broadcast::Sender<Vec<u8>>,
     msg_tx: mpsc::UnboundedSender<SessionMsg>,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
+    /// Sends an OSC 9 notification when an agent transitions to waiting.
+    notify: bool,
+    /// Last known status per agent-hosting pane, for detecting that
+    /// transition (see `check_agent_notifications`).
+    agent_notify_state: HashMap<PaneId, crate::agents::AgentStatus>,
 }
 
 impl SessionActor {
@@ -648,20 +661,66 @@ impl SessionActor {
     }
 
     /// Redraws just the status row (clock seconds, process changes) for
-    /// the themed status line; a no-op when nobody would see it.
-    fn emit_status_refresh(&self) {
-        if self.theme == StatusTheme::Minimal
-            || !self.status_visible()
-            || self.output_tx.receiver_count() == 0
-        {
+    /// the themed status line, and checks for agent status transitions
+    /// worth a notification. The notification check runs regardless of
+    /// whether the status bar itself is visible — a hidden/minimal bar
+    /// shouldn't mean silently missing "your agent needs you."
+    fn emit_status_refresh(&mut self) {
+        if self.output_tx.receiver_count() == 0 {
+            return;
+        }
+        let notification = self.check_agent_notifications();
+        let redraw_bar = self.theme != StatusTheme::Minimal && self.status_visible();
+        if !redraw_bar && notification.is_none() {
             return;
         }
         let mut buf = Vec::with_capacity(1024);
-        buf.extend_from_slice(b"\x1b[?25l");
-        self.draw_statusline(&mut buf);
-        let regions = self.window_regions(&self.windows[self.active_window]);
-        self.place_active_cursor(&mut buf, &regions);
+        if redraw_bar {
+            buf.extend_from_slice(b"\x1b[?25l");
+            self.draw_statusline(&mut buf);
+            let regions = self.window_regions(&self.windows[self.active_window]);
+            self.place_active_cursor(&mut buf, &regions);
+        }
+        if let Some(notification) = notification {
+            buf.extend_from_slice(&notification);
+        }
         let _ = self.output_tx.send(buf);
+    }
+
+    /// Compares every agent-hosting pane's current status (window leaves
+    /// and popups — the same set `window_tabs`/`popup_agent_status`
+    /// already draw from) against what was last seen; returns an OSC 9
+    /// notification the first time one transitions into `Waiting` — the
+    /// status "you want to see first" (see `agents::AgentStatus`).
+    fn check_agent_notifications(&mut self) -> Option<Vec<u8>> {
+        let mut fresh = HashMap::new();
+        for window in &self.windows {
+            for id in layout::leaves(&window.root) {
+                if let Some(pid) = self.panes.get(&id).and_then(|pane| pane.pid) {
+                    if let Some(status) = crate::agents::pane_agent_status(pid) {
+                        fresh.insert(id, status);
+                    }
+                }
+            }
+        }
+        for popup in self.popups.values() {
+            if let Some(pid) = self.panes.get(&popup.pane).and_then(|pane| pane.pid) {
+                if let Some(status) = crate::agents::pane_agent_status(pid) {
+                    fresh.insert(popup.pane, status);
+                }
+            }
+        }
+
+        let newly_waiting = self.notify
+            && fresh.iter().any(|(id, status)| {
+                *status == crate::agents::AgentStatus::Waiting
+                    && self.agent_notify_state.get(id)
+                        != Some(&crate::agents::AgentStatus::Waiting)
+            });
+        self.agent_notify_state = fresh;
+
+        newly_waiting
+            .then(|| render::osc9_notify(&format!("{}: agent needs your input", self.shared.name)))
     }
 
     fn handle(&mut self, msg: SessionMsg, plan: &mut RenderPlan) -> Flow {
@@ -771,10 +830,12 @@ impl SessionActor {
                 status_bar,
                 theme,
                 ai_command,
+                notify,
             } => {
                 self.status_bar = status_bar;
                 self.theme = theme;
                 self.ai_command = ai_command;
+                self.notify = notify;
                 plan.full = true;
             }
             SessionMsg::Kill => {
