@@ -1,10 +1,14 @@
-# Katu
+<img src="assets/logo.svg" alt="Katu" width="450">
 
 A minimalist terminal multiplexer with first-class AI context.
 
 Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `list`, `stop`. Sessions survive disconnects. Each session exposes its own AI context file through `KATU_AI_CONTEXT`, so your AI assistant switches context when you switch sessions — without Katu ever talking to an AI API itself.
 
 > **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, AI agent management, session persistence (`katu resurrect`), and copy mode work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
+
+## Why "Katu"
+
+*Katu* is Tupi-Guarani for "good," "proper," or "well made" — the standard a tool has to meet before it earns a place in a terminal you live in all day. Katu started as a personal itch: tmux does everything, but I wanted something smaller, built around the two things I actually do — juggle panes and run AI agents — with nothing else demanding to be configured first. It's built for that use, but nothing about it is private; anyone who wants a minimalist multiplexer with agent-awareness built in from the start is welcome to it.
 
 ## Quick start
 

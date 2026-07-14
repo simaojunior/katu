@@ -11,6 +11,8 @@
 
 Crucially, Katu is built for the modern AI-assisted engineering workflow: it features native **AI Context Synchronization** and **AI Agent Management** through a strict Unix-philosophy approach, ensuring that your LLM assistant automatically switches its conversational context whenever you switch terminal sessions, and stays visible and reachable without ever leaving your current view — without bloating the core application.
 
+The name itself is Tupi-Guarani: *katu* means "good," "proper," or "well made" — the bar the tool has to clear before it earns a permanent place in a terminal used all day, every day.
+
 ## 2. Target Audience
 * Backend and cloud software engineers who require robust, long-running terminal sessions for asynchronous processing and infrastructure management.
 * Developers who heavily integrate AI assistants into their daily coding workflows and juggle multiple agents across projects.
@@ -168,3 +170,4 @@ split_horizontal = "alt + -"
 | 1.6 | 2026-07-16 | Adds copy mode (`alt + y`, evolving the existing scrollback view in place): a real cursor over pane history, `v` to mark a selection anchor, `y` to yank it to the system clipboard via OSC 52. v1 selection scope is bounded by vt100's own viewport-only screen model — a selection can page across screens as long as its anchor stays representable on the currently visible one; extending further than that is clamped rather than attempted. |
 | 1.7 | 2026-07-17 | Adds agent status notifications (`[ai] notify`, OSC 9, default on) so an agent transitioning to waiting is visible regardless of which window is focused or whether the status bar itself is shown. Idea came from comparing katu against herdr.dev, adapted to fit katu's existing agent-awareness. |
 | 1.8 | 2026-07-18 | Adds agent-aware `katu resurrect` (`[ai] resume_flag`, e.g. `--continue` for Claude Code): restored agent windows come back running the AI command again rather than a plain shell, and resume the actual conversation for the pane's restored directory when `resume_flag` is set. Off by default, since an unrecognized flag can stop an arbitrary configured AI command from starting at all. |
+| 1.9 | 2026-07-19 | Introduces the project's brand identity: the name's Tupi-Guarani etymology (§1) and a logo. |
