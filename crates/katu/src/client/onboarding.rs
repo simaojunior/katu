@@ -70,7 +70,11 @@ fn icon_row(row: usize) -> String {
     let panel = |color: (u8, u8, u8), glyph: Option<char>| -> String {
         let mut cell = bg(color);
         match glyph {
-            Some(g) => cell.push_str(&format!(" {}{g}{}    ", fg(JENIPAPO), bg(color))),
+            // Bold: Jenipapo-on-Mata is only ~2.9:1 contrast (below even
+            // WCAG's 3:1 large-text minimum) — the brand palette's own
+            // choice, not something to override, but bold helps a small
+            // glyph read clearly at that contrast.
+            Some(g) => cell.push_str(&format!(" \x1b[1m{}{g}{}    ", fg(JENIPAPO), bg(color))),
             None => cell.push_str("      "),
         }
         cell.push_str("\x1b[0m");
