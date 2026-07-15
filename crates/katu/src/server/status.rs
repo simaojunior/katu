@@ -62,23 +62,9 @@ mod carbon {
     pub const SEPARATOR: (u8, u8, u8) = (0x74, 0xc7, 0xec);
 }
 
-/// Katu's own brand palette. Jenipapo/Palha give the bar its high-contrast
-/// base; Urucum is the one accent, spent only on the active window and the
-/// session block, the way a tiling WM spends color on an active border;
-/// Mata and Ocre are support colors for everything that shouldn't compete
-/// with that accent (inactive tabs, separators, clock, battery).
-mod katu_palette {
-    /// Base background — a deep genipap-fruit black.
-    pub const JENIPAPO: (u8, u8, u8) = (0x1a, 0x1c, 0x19);
-    /// Base foreground — dried straw.
-    pub const PALHA: (u8, u8, u8) = (0xe5, 0xdf, 0xd3);
-    /// The one accent — annatto-seed red, spent on focus only.
-    pub const URUCUM: (u8, u8, u8) = (0xc8, 0x5a, 0x3c);
-    /// Support color — dark forest green, for inactive/idle state.
-    pub const MATA: (u8, u8, u8) = (0x4a, 0x6b, 0x53);
-    /// Support color — ochre, for status/attention that isn't the accent.
-    pub const OCRE: (u8, u8, u8) = (0xd9, 0xa0, 0x5b);
-}
+// In the `katu` theme, Urucum is spent only on the active window and the
+// session block, the way a tiling WM spends color on an active border.
+use crate::palette as katu_palette;
 
 /// What the status line needs to know about one window tab.
 pub struct WindowTab {

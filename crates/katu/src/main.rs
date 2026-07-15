@@ -1,6 +1,7 @@
 mod agents;
 mod cli;
 mod client;
+mod palette;
 mod server;
 
 use std::process::ExitCode;

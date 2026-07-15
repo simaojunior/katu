@@ -9,24 +9,7 @@ use std::io::{self, Write};
 
 use katu_core::config::Config;
 
-/// Katu's brand palette (see `server::status::katu_palette`); duplicated
-/// here rather than shared, since it's five constants used on opposite
-/// sides of the client/server boundary.
-const URUCUM: (u8, u8, u8) = (0xc8, 0x5a, 0x3c);
-const MATA: (u8, u8, u8) = (0x4a, 0x6b, 0x53);
-const OCRE: (u8, u8, u8) = (0xd9, 0xa0, 0x5b);
-const PALHA: (u8, u8, u8) = (0xe5, 0xdf, 0xd3);
-const JENIPAPO: (u8, u8, u8) = (0x1a, 0x1c, 0x19);
-
-fn fg(color: (u8, u8, u8)) -> String {
-    let (r, g, b) = color;
-    format!("\x1b[38;2;{r};{g};{b}m")
-}
-
-fn bg(color: (u8, u8, u8)) -> String {
-    let (r, g, b) = color;
-    format!("\x1b[48;2;{r};{g};{b}m")
-}
+use crate::palette::{bg, fg, JENIPAPO, MATA, OCRE, PALHA, URUCUM};
 
 fn line(glyph_color: (u8, u8, u8), glyph: &str, text: &str) -> String {
     format!("{}{glyph}{} {text}\x1b[0m", fg(glyph_color), fg(PALHA))
