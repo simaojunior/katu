@@ -49,8 +49,8 @@ pub fn show(session_name: &str, created: bool) {
     let _ = writeln!(stdout, "{}", line(OCRE, " ○", &session_line));
     let _ = stdout.flush();
 
-    // Long enough to read, short enough not to feel like a wait — the
-    // session's own repaint clears this the moment `attach::bridge` pumps
-    // its first backlog bytes.
-    std::thread::sleep(std::time::Duration::from_millis(900));
+    // Long enough to actually read three lines, short enough not to feel
+    // like a load screen — the session's own repaint clears this the
+    // moment `attach::bridge` pumps its first backlog bytes.
+    std::thread::sleep(std::time::Duration::from_millis(2000));
 }
