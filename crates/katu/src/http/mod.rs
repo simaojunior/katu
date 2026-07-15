@@ -10,6 +10,7 @@ mod editor;
 mod exec;
 mod highlight;
 mod model;
+mod store;
 mod ui;
 mod vars;
 
@@ -20,8 +21,11 @@ use std::time::Duration;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEventKind};
 use katu_core::config::Config;
+use katu_core::timefmt;
 
 use app::{App, Effect};
+use model::HistoryEntry;
+use store::Store;
 
 /// How often the loop wakes without input. Needed to notice responses
 /// arriving from the send thread and to animate the in-flight spinner;
@@ -40,13 +44,22 @@ pub fn run() -> Result<()> {
         }
     };
     let timeout = Duration::from_secs(config.http.timeout_secs);
+    let store = Store::open(&std::env::current_dir().unwrap_or_default());
+    app.active_env = store
+        .active_env()
+        .unwrap_or_else(|| config.http.environment.clone());
     let (outcomes_tx, outcomes_rx): (Sender<exec::Outcome>, Receiver<exec::Outcome>) =
         std::sync::mpsc::channel();
+    // The request snapshot history records once its outcome lands.
+    let mut in_flight: Option<model::RequestSpec> = None;
 
     let _guard = TermGuard::enter()?;
     let mut out = std::io::stdout();
     loop {
         while let Ok(outcome) = outcomes_rx.try_recv() {
+            if let Some(request) = in_flight.take() {
+                record_history(&store, request, &outcome, config.http.history_limit);
+            }
             app.apply_outcome(outcome.generation, outcome.result);
         }
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -55,10 +68,8 @@ pub fn run() -> Result<()> {
         if event::poll(POLL_INTERVAL)? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    match app::handle_key(&mut app, key) {
-                        Some(Effect::EditBody) => edit_body(&mut app)?,
-                        Some(Effect::Send) => start_send(&mut app, &outcomes_tx, timeout),
-                        None => {}
+                    if let Some(effect) = app::handle_key(&mut app, key) {
+                        perform(effect, &mut app, &store, &outcomes_tx, timeout, &mut in_flight)?;
                     }
                 }
                 // The next loop iteration re-reads the size and redraws.
@@ -71,15 +82,94 @@ pub fn run() -> Result<()> {
     }
 }
 
-/// Resolves `{{vars}}` and fires the request on a background thread.
-/// Anything that stops the send (missing vars, no URL) lands in the
-/// notice line without ever leaving the client.
-fn start_send(app: &mut App, outcomes: &Sender<exec::Outcome>, timeout: Duration) {
-    // The active environment arrives with collections/environments
-    // support; until then every `{{var}}` is reported as unresolved.
-    let env = vars::Environment::new();
+/// Runs one [`Effect`] — the terminal/network/disk work the pure state
+/// machine asked for. Disk problems land in the notice line; only
+/// terminal failures (broken stdout) abort the tool.
+fn perform(
+    effect: Effect,
+    app: &mut App,
+    store: &Store,
+    outcomes: &Sender<exec::Outcome>,
+    timeout: Duration,
+    in_flight: &mut Option<model::RequestSpec>,
+) -> Result<()> {
+    match effect {
+        Effect::EditBody => edit_body(app)?,
+        Effect::Send => start_send(app, store, outcomes, timeout, in_flight),
+        Effect::OpenHistory => match store.load_history(usize::MAX) {
+            Ok(entries) => {
+                app.history = entries;
+                app.open_overlay(app::OverlayKind::History);
+            }
+            Err(error) => app.notice = Some(error.to_string()),
+        },
+        Effect::OpenCollections => match store.requests() {
+            Ok(requests) => {
+                app.collection = requests;
+                app.open_overlay(app::OverlayKind::Collections);
+            }
+            Err(error) => app.notice = Some(error.to_string()),
+        },
+        Effect::OpenEnvPicker => match store.environments() {
+            Ok(environments) if environments.is_empty() => {
+                app.notice = Some(
+                    "no environments: add [env.<name>] to ~/.katu/http/environments.toml \
+                     or .katu/http.toml"
+                        .to_owned(),
+                );
+            }
+            Ok(environments) => {
+                app.env_names = environments.into_keys().collect();
+                app.open_overlay(app::OverlayKind::EnvPicker);
+            }
+            Err(error) => app.notice = Some(error.to_string()),
+        },
+        Effect::PersistEnv(name) => {
+            if let Err(error) = store.set_active_env(&name) {
+                app.notice = Some(error.to_string());
+            } else {
+                app.notice = Some(format!("environment: {name}"));
+            }
+        }
+        Effect::SaveRequest(spec) => match store.save_request(&spec) {
+            Ok(path) => app.notice = Some(format!("saved to {}", path.display())),
+            Err(error) => app.notice = Some(error.to_string()),
+        },
+    }
+    Ok(())
+}
+
+/// Resolves `{{vars}}` against the active environment and fires the
+/// request on a background thread. Anything that stops the send
+/// (missing vars, no URL) lands in the notice line without ever
+/// leaving the client.
+fn start_send(
+    app: &mut App,
+    store: &Store,
+    outcomes: &Sender<exec::Outcome>,
+    timeout: Duration,
+    in_flight: &mut Option<model::RequestSpec>,
+) {
+    let env = if app.active_env.is_empty() {
+        vars::Environment::new()
+    } else {
+        match store.environments() {
+            Ok(mut environments) => environments.remove(&app.active_env).unwrap_or_default(),
+            Err(error) => {
+                app.notice = Some(error.to_string());
+                return;
+            }
+        }
+    };
     match exec::resolve(&app.request, &env) {
-        Err(missing) => app.notice = Some(missing.to_string()),
+        Err(missing) => {
+            let suffix = if app.active_env.is_empty() {
+                " (no environment active — press e)".to_owned()
+            } else {
+                format!(" (env: {})", app.active_env)
+            };
+            app.notice = Some(format!("{missing}{suffix}"));
+        }
         Ok(mut resolved) => {
             if resolved.url.is_empty() {
                 app.notice = Some("nothing to send: the url is empty".to_owned());
@@ -90,9 +180,38 @@ fn start_send(app: &mut App, outcomes: &Sender<exec::Outcome>, timeout: Duration
                 resolved.url = format!("http://{}", resolved.url);
             }
             let generation = app.start_in_flight();
+            *in_flight = Some(app.request.clone());
             exec::send_in_background(resolved, timeout, generation, outcomes.clone());
         }
     }
+}
+
+/// One history line per completed send — the raw template request, so
+/// resolved secrets never reach the file. Failures only surface in the
+/// notice line; losing a history line must not interrupt anything.
+fn record_history(
+    store: &Store,
+    request: model::RequestSpec,
+    outcome: &exec::Outcome,
+    limit: usize,
+) {
+    let entry = match &outcome.result {
+        Ok(response) => HistoryEntry {
+            ts_unix: timefmt::now_unix(),
+            request,
+            status: Some(response.status),
+            duration_ms: Some(response.duration_ms),
+            error: None,
+        },
+        Err(error) => HistoryEntry {
+            ts_unix: timefmt::now_unix(),
+            request,
+            status: None,
+            duration_ms: None,
+            error: Some(error.to_string()),
+        },
+    };
+    let _ = store.append_history(&entry, limit);
 }
 
 /// Hands the request body to `$VISUAL`/`$EDITOR` (fallback `vi`) via a

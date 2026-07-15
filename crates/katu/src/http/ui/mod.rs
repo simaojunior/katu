@@ -4,12 +4,13 @@
 //! editable block, `response` the viewer; this module owns the frame
 //! skeleton and the shared drawing helpers.
 
+mod overlay;
 mod request;
 mod response;
 
 use crate::palette::{fg, MATA, OCRE, PALHA};
 
-use super::app::App;
+use super::app::{App, Mode};
 use super::editor::Editor;
 
 /// Below this the frame degrades into a single notice line instead of
@@ -42,8 +43,13 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
     let avail = budget - request_rows.len() - RESPONSE_CHROME;
     let response_rows = response::body_rows(app, width, avail);
 
+    let title = if app.active_env.is_empty() {
+        " katu http ".to_owned()
+    } else {
+        format!(" katu http · env: {} ", app.active_env)
+    };
     let mut frame = String::from(CLEAR);
-    frame.push_str(&frame_top(" katu http ", width));
+    frame.push_str(&frame_top(&title, width));
     for row in &request_rows {
         frame.push_str(row);
     }
@@ -56,9 +62,12 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
         frame.push_str(&boxed_row("", width));
     }
     frame.push_str(&frame_bottom(
-        " s send · i edit · a header · b body · H headers · tab response · q quit ",
+        " s send · i edit · a hdr · b body · c coll · h hist · e env · S save · q quit ",
         width,
     ));
+    if let Mode::Overlay(state) = &app.mode {
+        frame.push_str(&overlay::draw_overlay(app, state, cols, rows));
+    }
     frame.push_str(RESET);
     frame.into_bytes()
 }

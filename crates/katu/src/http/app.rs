@@ -7,9 +7,11 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use katu_core::timefmt;
+
 use super::editor::Editor;
 use super::exec::ExecError;
-use super::model::{RequestSpec, ResponseData};
+use super::model::{HistoryEntry, RequestSpec, ResponseData};
 
 /// Which field owns navigation highlighting and field-specific keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub enum Focus {
 pub enum EditTarget {
     Url,
     Header(usize),
+    /// The one-line "save as…" prompt for `S`.
+    SaveName,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,6 +41,23 @@ pub enum Mode {
     Normal,
     Edit { target: EditTarget, editor: Editor },
     InFlight { started: Instant },
+    Overlay(OverlayState),
+}
+
+/// A centered, filterable list over the frame (switcher-style).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayState {
+    pub kind: OverlayKind,
+    pub filter: String,
+    /// Position within the *filtered* items.
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayKind {
+    History,
+    Collections,
+    EnvPicker,
 }
 
 /// Which half of the response the viewer shows.
@@ -46,13 +67,23 @@ pub enum ResponseView {
     Headers,
 }
 
-/// Work `handle_key` can't do itself (terminal or network).
+/// Work `handle_key` can't do itself (terminal, network, or disk).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Suspend the TUI and open `$EDITOR` on the request body.
     EditBody,
     /// Resolve variables and fire the request on a background thread.
     Send,
+    /// Load history from disk, then open its overlay.
+    OpenHistory,
+    /// Load collections from disk, then open their overlay.
+    OpenCollections,
+    /// Load environment names from disk, then open the picker.
+    OpenEnvPicker,
+    /// Remember the chosen environment in the state file.
+    PersistEnv(String),
+    /// Append this request to the saved collection.
+    SaveRequest(RequestSpec),
 }
 
 const HALF_PAGE: usize = 10;
@@ -73,6 +104,12 @@ pub struct App {
     /// it exactly, so a cancelled or superseded request can't clobber
     /// newer state.
     generation: u64,
+    /// Overlay data, loaded from disk right before each overlay opens.
+    pub history: Vec<HistoryEntry>,
+    pub collection: Vec<RequestSpec>,
+    pub env_names: Vec<String>,
+    /// Active environment name; empty means none.
+    pub active_env: String,
     pub quit: bool,
 }
 
@@ -88,8 +125,79 @@ impl App {
             response_view: ResponseView::Body,
             response_scroll: 0,
             generation: 0,
+            history: Vec::new(),
+            collection: Vec::new(),
+            env_names: Vec::new(),
+            active_env: String::new(),
             quit: false,
         }
+    }
+
+    pub fn open_overlay(&mut self, kind: OverlayKind) {
+        self.mode = Mode::Overlay(OverlayState {
+            kind,
+            filter: String::new(),
+            selected: 0,
+        });
+    }
+
+    /// Display rows for an overlay, index-aligned with its source list.
+    pub fn overlay_items(&self, kind: OverlayKind) -> Vec<String> {
+        match kind {
+            OverlayKind::History => {
+                let now = timefmt::now_unix();
+                self.history
+                    .iter()
+                    .map(|entry| {
+                        let outcome = match (entry.status, &entry.error) {
+                            (Some(status), _) => status.to_string(),
+                            (None, Some(_)) => "failed".to_owned(),
+                            (None, None) => "?".to_owned(),
+                        };
+                        format!(
+                            "{:7} {} · {outcome} · {} ago",
+                            entry.request.method.as_str(),
+                            entry.request.url,
+                            timefmt::humanize_secs(now.saturating_sub(entry.ts_unix)),
+                        )
+                    })
+                    .collect()
+            }
+            OverlayKind::Collections => self
+                .collection
+                .iter()
+                .map(|request| {
+                    format!(
+                        "{} · {} {}",
+                        request.name.as_deref().unwrap_or("(unnamed)"),
+                        request.method.as_str(),
+                        request.url,
+                    )
+                })
+                .collect(),
+            OverlayKind::EnvPicker => self
+                .env_names
+                .iter()
+                .map(|name| {
+                    if *name == self.active_env {
+                        format!("{name} · active")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Indices into the source list that match the overlay filter.
+    pub fn overlay_filtered(&self, state: &OverlayState) -> Vec<usize> {
+        let needle = state.filter.to_lowercase();
+        self.overlay_items(state.kind)
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// Marks a request as in flight and returns the generation token
@@ -148,10 +256,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
     // in-flight keys either finish the state or put it back.
     match std::mem::replace(&mut app.mode, Mode::Normal) {
         Mode::Normal => normal_key(app, key),
-        Mode::Edit { target, editor } => {
-            edit_key(app, key, target, editor);
-            None
-        }
+        Mode::Edit { target, editor } => edit_key(app, key, target, editor),
         Mode::InFlight { started } => {
             if key.code == KeyCode::Esc {
                 app.generation += 1;
@@ -161,7 +266,71 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
             }
             None
         }
+        Mode::Overlay(state) => overlay_key(app, key, state),
     }
+}
+
+fn overlay_key(app: &mut App, key: KeyEvent, mut state: OverlayState) -> Option<Effect> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Esc => {} // state dropped — back to Normal
+        KeyCode::Enter => return apply_overlay_selection(app, state),
+        KeyCode::Up => {
+            state.selected = state.selected.saturating_sub(1);
+            app.mode = Mode::Overlay(state);
+        }
+        KeyCode::Char('p') if ctrl => {
+            state.selected = state.selected.saturating_sub(1);
+            app.mode = Mode::Overlay(state);
+        }
+        KeyCode::Down => {
+            let last = app.overlay_filtered(&state).len().saturating_sub(1);
+            state.selected = (state.selected + 1).min(last);
+            app.mode = Mode::Overlay(state);
+        }
+        KeyCode::Char('n') if ctrl => {
+            let last = app.overlay_filtered(&state).len().saturating_sub(1);
+            state.selected = (state.selected + 1).min(last);
+            app.mode = Mode::Overlay(state);
+        }
+        KeyCode::Backspace => {
+            state.filter.pop();
+            state.selected = 0;
+            app.mode = Mode::Overlay(state);
+        }
+        KeyCode::Char(ch) if !ctrl => {
+            state.filter.push(ch);
+            state.selected = 0;
+            app.mode = Mode::Overlay(state);
+        }
+        _ => app.mode = Mode::Overlay(state),
+    }
+    None
+}
+
+fn apply_overlay_selection(app: &mut App, state: OverlayState) -> Option<Effect> {
+    let filtered = app.overlay_filtered(&state);
+    let Some(&index) = filtered.get(state.selected) else {
+        // Nothing matches the filter; keep the overlay up.
+        app.mode = Mode::Overlay(state);
+        return None;
+    };
+    match state.kind {
+        OverlayKind::History => {
+            app.request = app.history[index].request.clone();
+            app.focus = Focus::Url;
+        }
+        OverlayKind::Collections => {
+            app.request = app.collection[index].clone();
+            app.focus = Focus::Url;
+        }
+        OverlayKind::EnvPicker => {
+            let name = app.env_names[index].clone();
+            app.active_env = name.clone();
+            return Some(Effect::PersistEnv(name));
+        }
+    }
+    None
 }
 
 fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
@@ -210,6 +379,15 @@ fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
         KeyCode::Char('h') | KeyCode::Left if app.focus == Focus::Method => {
             app.request.method = app.request.method.prev();
         }
+        KeyCode::Char('h') => return Some(Effect::OpenHistory),
+        KeyCode::Char('c') => return Some(Effect::OpenCollections),
+        KeyCode::Char('e') => return Some(Effect::OpenEnvPicker),
+        KeyCode::Char('S') => {
+            app.mode = Mode::Edit {
+                target: EditTarget::SaveName,
+                editor: Editor::over(app.request.name.as_deref().unwrap_or_default()),
+            };
+        }
         KeyCode::Char('i') | KeyCode::Enter => return begin_edit(app),
         KeyCode::Char('a') => add_header(app),
         KeyCode::Char('d') => delete_header(app),
@@ -219,10 +397,10 @@ fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
     None
 }
 
-fn edit_key(app: &mut App, key: KeyEvent, target: EditTarget, mut editor: Editor) {
+fn edit_key(app: &mut App, key: KeyEvent, target: EditTarget, mut editor: Editor) -> Option<Effect> {
     match key.code {
         KeyCode::Esc => cancel_edit(app, target),
-        KeyCode::Enter => commit_edit(app, target, editor.buffer),
+        KeyCode::Enter => return commit_edit(app, target, editor.buffer),
         code => {
             match code {
                 KeyCode::Backspace => editor.backspace(),
@@ -237,6 +415,7 @@ fn edit_key(app: &mut App, key: KeyEvent, target: EditTarget, mut editor: Editor
             app.mode = Mode::Edit { target, editor };
         }
     }
+    None
 }
 
 fn begin_edit(app: &mut App) -> Option<Effect> {
@@ -267,7 +446,7 @@ fn begin_edit(app: &mut App) -> Option<Effect> {
     None
 }
 
-fn commit_edit(app: &mut App, target: EditTarget, buffer: String) {
+fn commit_edit(app: &mut App, target: EditTarget, buffer: String) -> Option<Effect> {
     match target {
         EditTarget::Url => app.request.url = buffer,
         EditTarget::Header(index) => {
@@ -281,7 +460,17 @@ fn commit_edit(app: &mut App, target: EditTarget, buffer: String) {
                 app.request.headers[index] = (name, value);
             }
         }
+        EditTarget::SaveName => {
+            let name = buffer.trim().to_owned();
+            if name.is_empty() {
+                app.notice = Some("not saved: a request needs a name".to_owned());
+                return None;
+            }
+            app.request.name = Some(name);
+            return Some(Effect::SaveRequest(app.request.clone()));
+        }
     }
+    None
 }
 
 fn cancel_edit(app: &mut App, target: EditTarget) {
@@ -582,6 +771,93 @@ mod tests {
         assert_eq!(app.response_view, ResponseView::Headers);
         handle_key(&mut app, key(KeyCode::Char('H')));
         assert_eq!(app.response_view, ResponseView::Body);
+    }
+
+    fn history_entry(url: &str) -> HistoryEntry {
+        HistoryEntry {
+            ts_unix: timefmt::now_unix(),
+            request: RequestSpec {
+                url: url.into(),
+                ..RequestSpec::default()
+            },
+            status: Some(200),
+            duration_ms: Some(3),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn h_opens_history_unless_the_method_is_focused() {
+        let mut app = App::new();
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('h'))),
+            Some(Effect::OpenHistory)
+        );
+        app.focus = Focus::Method;
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('h'))), None);
+        assert_eq!(app.request.method, Method::Options, "h cycled backward");
+    }
+
+    #[test]
+    fn typing_filters_the_overlay_and_enter_loads_the_pick() {
+        let mut app = App::new();
+        app.history = vec![history_entry("http://a/users"), history_entry("http://b/orders")];
+        app.open_overlay(OverlayKind::History);
+        type_text(&mut app, "orders");
+        let Mode::Overlay(state) = &app.mode else {
+            panic!("overlay closed unexpectedly: {:?}", app.mode);
+        };
+        assert_eq!(app.overlay_filtered(state), vec![1]);
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.request.url, "http://b/orders");
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn enter_on_an_empty_filter_result_keeps_the_overlay_open() {
+        let mut app = App::new();
+        app.history = vec![history_entry("http://a")];
+        app.open_overlay(OverlayKind::History);
+        type_text(&mut app, "no-such-thing");
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert!(matches!(app.mode, Mode::Overlay(_)));
+    }
+
+    #[test]
+    fn picking_an_environment_sets_it_and_asks_to_persist() {
+        let mut app = App::new();
+        app.env_names = vec!["local".into(), "staging".into()];
+        app.open_overlay(OverlayKind::EnvPicker);
+        handle_key(&mut app, key(KeyCode::Down));
+        let effect = handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(effect, Some(Effect::PersistEnv("staging".into())));
+        assert_eq!(app.active_env, "staging");
+    }
+
+    #[test]
+    fn save_prompt_names_the_request_and_asks_to_save() {
+        let mut app = App::new();
+        app.request.url = "http://x".into();
+        handle_key(&mut app, key(KeyCode::Char('S')));
+        type_text(&mut app, "smoke test");
+        let effect = handle_key(&mut app, key(KeyCode::Enter));
+        let Some(Effect::SaveRequest(saved)) = effect else {
+            panic!("expected a save effect, got {effect:?}");
+        };
+        assert_eq!(saved.name.as_deref(), Some("smoke test"));
+        assert_eq!(app.request.name.as_deref(), Some("smoke test"));
+    }
+
+    #[test]
+    fn saving_without_a_name_is_refused() {
+        let mut app = App::new();
+        handle_key(&mut app, key(KeyCode::Char('S')));
+        let effect = handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(effect, None);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("not saved: a request needs a name")
+        );
     }
 
     #[test]

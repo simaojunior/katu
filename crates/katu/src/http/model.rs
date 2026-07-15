@@ -90,6 +90,20 @@ pub struct RequestSpec {
     pub headers: Vec<(String, String)>,
 }
 
+/// One line of `history.jsonl`: the request as the user wrote it
+/// (templates, not resolved secrets) plus how the send went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub ts_unix: u64,
+    pub request: RequestSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// What came back, size-capped and ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseData {
