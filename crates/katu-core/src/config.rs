@@ -131,6 +131,8 @@ pub struct Bindings {
     pub agent_popup: String,
     /// Open the agent picker popup (`katu agents --pick`).
     pub agent_picker: String,
+    /// Toggle the floating HTTP request tool (`katu http`).
+    pub http_popup: String,
     /// Opens an interactive session switcher (fzf): pick an existing
     /// session, or type a new name to create and switch to it on the spot.
     pub session_switcher: String,
@@ -166,6 +168,7 @@ impl Default for Bindings {
             popup: "alt + p".into(),
             agent_popup: "alt + a".into(),
             agent_picker: "alt + u".into(),
+            http_popup: "alt + r".into(),
             session_switcher: "alt + s".into(),
         }
     }
@@ -286,6 +289,7 @@ mod tests {
         assert_eq!(config.bindings.window_new, "alt + n");
         assert_eq!(config.bindings.pane_focus_left, "alt + h");
         assert_eq!(config.bindings.pane_resize_left, "alt + H");
+        assert_eq!(config.bindings.http_popup, "alt + r");
     }
 
     #[test]

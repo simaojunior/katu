@@ -114,6 +114,12 @@ pub enum SessionCommand {
     /// Summon the agent picker popup (`katu agents --pick` in a floating
     /// pane); it closes itself after a choice is made.
     ToggleAgentPicker,
+    /// Summon or hide the floating HTTP request tool (`katu http` in a
+    /// floating pane). The process keeps running while hidden, so the
+    /// request being drafted survives the toggle.
+    ToggleHttpPopup,
+    /// Open a new window running the HTTP request tool.
+    NewHttpWindow,
     /// Focus a specific window and pane (both 1-based), e.g. when jumping
     /// to an AI agent from the picker.
     FocusPane {
@@ -246,6 +252,8 @@ mod tests {
             SessionCommand::SplitVertical,
             SessionCommand::NewWindow,
             SessionCommand::SelectWindow { index: 3 },
+            SessionCommand::ToggleHttpPopup,
+            SessionCommand::NewHttpWindow,
         ] {
             let json = serde_json::to_string(&cmd).unwrap();
             assert_eq!(serde_json::from_str::<SessionCommand>(&json).unwrap(), cmd);

@@ -59,6 +59,11 @@ pub enum Command {
         /// Open a full window instead of the popup
         #[arg(long)]
         window: bool,
+        /// Run the TUI in this terminal even inside a session — what
+        /// the popup/window pane itself runs (hence hidden: without it
+        /// they would re-dispatch to the server forever).
+        #[arg(long, hide = true)]
+        tui: bool,
     },
     /// List AI agents running inside katu sessions
     Agents {
@@ -134,7 +139,7 @@ pub fn run() -> Result<()> {
         Some(Command::List) => client::list(),
         Some(Command::Stop { name, all }) => client::stop(name, all),
         Some(Command::Ai { window }) => client::ai(window),
-        Some(Command::Http { window }) => client::http(window),
+        Some(Command::Http { window, tui }) => client::http(window, tui),
         Some(Command::Agents { pick }) => client::agents(pick),
         Some(Command::Reload) => client::reload(),
         Some(Command::Resurrect) => client::resurrect(),
@@ -183,11 +188,13 @@ fn print_short_help() {
     println!("  join  [name]   Attach to an existing session");
     println!("  list           List sessions and their AI context state");
     println!("  stop  [name]   Kill a session, or everything with --all");
+    println!("  http           Test API endpoints from a mini TUI");
     println!();
     println!("Default bindings (inside a session):");
     println!(r"  alt + \          Split vertically");
     println!("  alt + -          Split horizontally");
     println!("  alt + n          New window");
+    println!("  alt + r          HTTP request tool");
     println!("  ctrl+space, d    Detach");
     println!();
     println!("Edit {config_path} to customize keybindings and themes.");

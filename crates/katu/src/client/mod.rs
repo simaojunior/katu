@@ -157,10 +157,19 @@ pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
     }
 }
 
-/// Launches the HTTP request tool. In-session popup/window dispatch
-/// arrives with the server protocol support; until then — and always
-/// outside a session — the TUI runs right here in the caller's terminal.
-pub fn http(_window: bool) -> Result<()> {
+/// Launches the HTTP request tool (PRD §4.9): inside a session, the
+/// floating popup (or a window with `--window`); outside, the TUI runs
+/// right here in the caller's terminal. `tui` forces the latter — the
+/// popup/window pane runs `katu http --tui`, which must not dispatch
+/// back to the server it was spawned by.
+pub fn http(window: bool, tui: bool) -> Result<()> {
+    if !tui && std::env::var_os(ENV_SESSION).is_some() {
+        return command(if window {
+            SessionCommand::NewHttpWindow
+        } else {
+            SessionCommand::ToggleHttpPopup
+        });
+    }
     crate::http::run()
 }
 

@@ -57,6 +57,7 @@ impl KeyMap {
             bind(&bindings.popup, Alt(b'p'), Cmd::TogglePopup);
             bind(&bindings.agent_popup, Alt(b'a'), Cmd::ToggleAgentPopup);
             bind(&bindings.agent_picker, Alt(b'u'), Cmd::ToggleAgentPicker);
+            bind(&bindings.http_popup, Alt(b'r'), Cmd::ToggleHttpPopup);
             for (binding, fallback, direction) in [
                 (&bindings.pane_focus_left, b'h', Direction::Left),
                 (&bindings.pane_focus_down, b'j', Direction::Down),
@@ -543,6 +544,10 @@ mod tests {
         assert_eq!(
             keymap.alt_command(b'u'),
             Some(SessionCommand::ToggleAgentPicker)
+        );
+        assert_eq!(
+            keymap.alt_command(b'r'),
+            Some(SessionCommand::ToggleHttpPopup)
         );
         assert_eq!(
             keymap.alt_command(b'h'),

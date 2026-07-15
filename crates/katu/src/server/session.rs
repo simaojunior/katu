@@ -476,10 +476,17 @@ enum PopupKind {
     Agent,
     /// Transient `katu agents --pick`; removed when its process exits.
     Picker,
+    /// `katu http` — the HTTP request tool (PRD §4.9).
+    Http,
 }
 
 /// Stable ordering for listing popups and resolving jumps to them.
-const POPUP_ORDER: [PopupKind; 3] = [PopupKind::Agent, PopupKind::Shell, PopupKind::Picker];
+const POPUP_ORDER: [PopupKind; 4] = [
+    PopupKind::Agent,
+    PopupKind::Shell,
+    PopupKind::Http,
+    PopupKind::Picker,
+];
 
 impl PopupKind {
     fn label(self) -> &'static str {
@@ -487,8 +494,19 @@ impl PopupKind {
             Self::Shell => "shell",
             Self::Agent => "ai",
             Self::Picker => "agents",
+            Self::Http => "http",
         }
     }
+}
+
+/// This binary's own path, for popups/windows that re-enter katu with a
+/// subcommand. Note `spawn_pane` splits commands on whitespace, so an
+/// install path containing spaces breaks these (pre-existing picker
+/// limitation).
+fn self_command(subcommand: &str) -> String {
+    std::env::current_exe()
+        .map(|exe| format!("{} {subcommand}", exe.display()))
+        .unwrap_or_else(|_| format!("katu {subcommand}"))
 }
 
 struct Pane {
@@ -867,6 +885,7 @@ impl SessionActor {
                 SessionCommand::TogglePopup => self.toggle_popup(PopupKind::Shell, plan),
                 SessionCommand::ToggleAgentPopup => self.toggle_popup(PopupKind::Agent, plan),
                 SessionCommand::ToggleAgentPicker => self.toggle_popup(PopupKind::Picker, plan),
+                SessionCommand::ToggleHttpPopup => self.toggle_popup(PopupKind::Http, plan),
                 SessionCommand::ClosePane => {
                     let pane = self.visible_popup().map(|(_, popup)| popup.pane);
                     if let Some(pane) = pane.and_then(|id| self.panes.get_mut(&id)) {
@@ -895,6 +914,11 @@ impl SessionActor {
             SessionCommand::TogglePopup => self.toggle_popup(PopupKind::Shell, plan),
             SessionCommand::ToggleAgentPopup => self.toggle_popup(PopupKind::Agent, plan),
             SessionCommand::ToggleAgentPicker => self.toggle_popup(PopupKind::Picker, plan),
+            SessionCommand::ToggleHttpPopup => self.toggle_popup(PopupKind::Http, plan),
+            SessionCommand::NewHttpWindow => {
+                let program = self_command("http --tui");
+                self.open_window(Some(program), false, plan);
+            }
             SessionCommand::NextWindow => {
                 if self.windows.len() > 1 {
                     self.active_window = (self.active_window + 1) % self.windows.len();
@@ -1053,11 +1077,8 @@ impl SessionActor {
             PopupKind::Shell => None,
             PopupKind::Agent => Some(self.ai_command.clone()),
             // The picker exits after a choice, closing its popup with it.
-            PopupKind::Picker => Some(
-                std::env::current_exe()
-                    .map(|exe| format!("{} agents --pick", exe.display()))
-                    .unwrap_or_else(|_| "katu agents --pick".to_string()),
-            ),
+            PopupKind::Picker => Some(self_command("agents --pick")),
+            PopupKind::Http => Some(self_command("http --tui")),
         };
         match self.spawn_pane(rect, &cwd, program.as_deref(), kind == PopupKind::Agent) {
             Ok(pane) => {
