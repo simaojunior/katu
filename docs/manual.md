@@ -28,6 +28,7 @@ generated help shown below; `katu <command> --help` (e.g. `katu start
 | `katu split` | Split the current pane side by side (`--horizontal` for stacked) |
 | `katu window new` | Open a new window in the current session |
 | `katu ai` | Launch the AI command: a floating popup inside a session (`--window` for a full window), or a dedicated `ai-<dir>` session outside |
+| `katu http` | Open the HTTP request tool: a floating popup inside a session (`--window` for a full window), the TUI right in your terminal outside |
 | `katu agents` | List AI agents running inside katu, most urgent first |
 | `katu agents --pick` | Choose an agent with fzf and jump to its pane |
 | `katu capture [--pane N]` | Print a pane's visible contents, e.g. `katu capture \| claude "explain this"` |
@@ -70,12 +71,15 @@ receives all input.
   `[ai] command`.
 - `alt` `u` opens the **agent picker** (`katu agents --pick` with fzf)
   in a popup; choosing an agent jumps to its pane and closes the popup.
+- `alt` `r` (or `katu http`) summons the **HTTP request tool** (see
+  [HTTP requests](#http-requests)).
 - Pressing the same toggle again **hides** the popup — its process keeps
   running, its screen is preserved, and the toggle brings it back.
 - The popup closes for real when its process exits, or with `alt` `q`
   while it is open.
-- The shell and AI popups are **independent** (each keeps its own process
-  and screen); one shows at a time, and the toggles switch between them.
+- The shell, AI, and http popups are **independent** (each keeps its own
+  process and screen); one shows at a time, and the toggles switch
+  between them.
 - Opening the picker over another popup remembers it: when the picker
   closes, the covered popup comes back — so `alt` `u` over your AI popup
   never loses it.
@@ -83,6 +87,88 @@ receives all input.
   the status line, so a waiting agent is never invisible.
 - `katu agents` lists popup agents with the location `session:popup`, and
   the picker jump summons them.
+
+## HTTP requests
+
+`katu http` opens a mini request tool for testing API endpoints — inside
+a session as a floating popup (`alt` `r`), as a full window with
+`katu http --window`, or straight in your terminal outside a session.
+Hiding the popup keeps the process alive, so a half-built request
+survives the toggle. Everything it writes lives under `~/.katu/http/`
+(directories 0700, files 0600 — headers and bodies can carry secrets).
+
+Keys, top block (the request):
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k` | Move between fields (method, url, headers, body) |
+| `space` / `l` / `h` | Cycle the method forward/back (when focused) |
+| `i` / `Enter` | Edit the focused field inline; `Esc` cancels, `Enter` commits |
+| `a` / `d` | Add / delete a header (edited as one `name: value` line) |
+| `b` | Edit the body in `$VISUAL`/`$EDITOR` (bodies send for POST/PUT/PATCH) |
+| `s` | Send; a spinner shows progress and `Esc` cancels |
+
+Keys, response block:
+
+| Keys | Action |
+| --- | --- |
+| `Tab` | Jump between the request block and the response |
+| `j`/`k`, `ctrl+d`/`ctrl+u`, `g`/`G`, `PgUp`/`PgDn` | Scroll the response |
+| `H` | Flip between the body and the response headers |
+
+JSON responses pretty-print with syntax hints, keeping the server's field
+order; other text shows as-is; binary shows a hex head. Bodies cap at
+2 MiB with a truncation marker. A 4xx/5xx is shown as a normal response —
+this is a testing tool, a 500 is a result.
+
+Overlays (filterable pickers, same idiom as the session switcher — type
+to filter, arrows or `ctrl+p`/`ctrl+n`, `Enter`, `Esc`):
+
+| Keys | Overlay |
+| --- | --- |
+| `h` | **History** — every send, newest first; `Enter` loads it back into the builder |
+| `c` | **Collections** — saved requests; `Enter` loads one |
+| `e` | **Environments** — switch the active `{{var}}` environment (remembered across runs) |
+| `S` | **Save** — name the current request and append it to `~/.katu/http/collections/saved.toml` |
+
+Variables use `{{name}}` in the URL, header values, and body, resolved at
+send time against the active environment. A send with unresolved
+variables stays local and names every missing variable. The builder,
+history, and collections always hold the raw templates — resolved values
+never reach the screen or the disk.
+
+Environments come from two files, merged with the project winning per
+key:
+
+```toml
+# ~/.katu/http/environments.toml — global, private
+[env.local]
+base_url = "http://localhost:8000"
+token = "dev-token"
+
+# .katu/http.toml — per project, committable; found from the cwd upward
+[env.staging]
+base_url = "https://staging.example.com"
+
+# the project file may also ship requests:
+[[request]]
+name = "create user"
+method = "POST"
+url = "{{base_url}}/users"
+body = '''
+{"name": "ana"}
+'''
+[request.headers]
+authorization = "Bearer {{token}}"
+content-type = "application/json"
+```
+
+Keep real tokens in the global file (or reference them as `{{token}}`
+from the committed one) — the per-project file is meant for the repo.
+
+History is `~/.katu/http/history.jsonl`, one JSON entry per send with the
+request template and the outcome (status, duration, or the error), capped
+at `[http] history_limit` entries.
 
 ## Keybindings
 
@@ -109,6 +195,7 @@ Two kinds of bindings exist:
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
 | `alt` `u` | Open the agent picker popup | `agent_picker` |
+| `alt` `r` | Toggle the HTTP request tool popup | `http_popup` |
 | `alt` `s` | Open the session switcher | `session_switcher` |
 | `prefix` `d` | Detach; the session keeps running | `detach` |
 | `prefix` `n` / `p` | Next / previous window | `window_next` / `window_prev` |
@@ -218,6 +305,11 @@ command = "claude"      # launched by `katu ai` and prefix + a
 notify = true           # OSC 9 notification when an agent starts waiting on you
 resume_flag = ""        # e.g. "--continue" to resume agent panes on `katu resurrect`
 
+[http]
+environment = ""        # {{var}} environment active on first launch ("" = none)
+history_limit = 200     # sends kept in ~/.katu/http/history.jsonl (0 disables)
+timeout_secs = 30       # whole-request timeout, connection included
+
 [bindings]
 prefix = "ctrl+space"
 detach = "prefix + d"
@@ -244,6 +336,7 @@ scrollback = "alt + y"
 popup = "alt + p"
 agent_popup = "alt + a"
 agent_picker = "alt + u"
+http_popup = "alt + r"
 session_switcher = "alt + s"
 ```
 
@@ -300,6 +393,19 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   unrecognized flag can stop an arbitrary configured AI command from
   starting at all, so this is opt-in rather than assumed.
 
+### [http]
+
+Settings for the HTTP request tool (see [HTTP requests](#http-requests)).
+The tool reads them itself on launch; the server never needs them.
+
+- `environment` (default `""`, none) — the `{{var}}` environment active
+  on first launch. Once you switch with `e`, the choice is remembered in
+  `~/.katu/http/state.toml` and wins over this key.
+- `history_limit` (default `200`) — sends kept in
+  `~/.katu/http/history.jsonl`; `0` disables history entirely.
+- `timeout_secs` (default `30`) — whole-request timeout, connection
+  included.
+
 ## Status line anatomy (katu / shugyo)
 
 ```
@@ -350,6 +456,11 @@ Everything katu writes is restricted to your user (dirs 700, files 600).
 | `~/.katu/server.log` | Server log |
 | `~/.katu/ai-contexts/<session>.json` | Per-session AI context |
 | `~/.katu/sessions.json` | Session snapshot, written on clean shutdown; read by `katu resurrect` |
+| `~/.katu/http/environments.toml` | Global `{{var}}` environments for `katu http` |
+| `~/.katu/http/history.jsonl` | `katu http` request history (template requests + outcomes) |
+| `~/.katu/http/collections/*.toml` | Saved requests (`S` writes to `saved.toml`) |
+| `~/.katu/http/state.toml` | Remembered active environment |
+| `.katu/http.toml` | Per-project environments and requests, found from the cwd upward — committable |
 | `~/.config/katu/katu.toml` | Configuration |
 
 ## Troubleshooting

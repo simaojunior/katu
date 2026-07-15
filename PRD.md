@@ -111,6 +111,16 @@ Sessions are more than windows within a session: Katu supports moving between wh
 * **Session Switcher:** `alt + s` opens a bordered popup the client draws itself — no session pane, no external picker binary — listing every session, filterable by typing. Creating a new session is never an implicit fallback: it only ever appears as its own explicit, selectable row below any matches, so a query that happens to also match an existing session can't be mistaken for making a duplicate — what Enter will do is always visible before you press it. Cancelling returns you to exactly where you were, mid-command-line included. Unlike the AI/agent popups (§4.7), this one cannot be a session-rendered pane: switching sessions is inherently a client-connection concern, so the client renders its own minimal UI for it rather than depending on an external tool.
 * **Architectural Constraint:** a session's shell is a child of the *server*, not of the client bridging a given terminal, so a command typed inside one session's pane (e.g. `katu join other`) cannot reattach that terminal directly — there is no OS-level channel between them. Katu surfaces this honestly: the CLI's error for that case points at `alt + s` rather than pretending to support nested attachment.
 
+### 4.9. HTTP Request Tool
+Katu treats API testing as a first-class workspace activity, the same way it treats AI agents: `katu http` opens a mini request tool — a hand-rolled crossterm TUI in the brand palette (§1), no TUI framework — for building and sending HTTP requests without leaving the multiplexer.
+
+* **Request Builder:** method (cycled through GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS — never typed), URL, ordered headers, and a body handed to `$EDITOR` through a mode-600 temp file. Bodies are sent for POST/PUT/PATCH only.
+* **Send & Response Viewer:** the request runs on a background thread (spinner, `Esc` cancels); 4xx/5xx are *results to inspect*, never client errors — this is a testing tool. The viewer shows status, timing, and size, with the body pretty-printed and syntax-hinted for JSON (server field order preserved), plain for other text, and a hex head for binary; bodies cap at 2 MiB with a truncation marker. `H` flips to the response headers.
+* **Environments & Variables:** `{{name}}` placeholders resolve at send time against the active environment — global `~/.katu/http/environments.toml` merged with a committable per-project `.katu/http.toml`, project winning per key. A send with unresolved variables never leaves the client and names every hole at once. The UI and every file on disk keep the raw templates; resolved values (tokens included) exist only in memory at send time.
+* **History & Collections:** every send appends to `~/.katu/http/history.jsonl` (capped by `[http] history_limit`); `S` saves the request into a hand-editable TOML collection. History, collections, and the environment picker open as filterable overlays in the session-switcher idiom (§4.8).
+* **Popup Integration:** `alt + r` (or `katu http` inside a session) hosts the tool in a floating popup pane — hiding it keeps the process and the drafted request alive, the same mechanism as the AI popup (§4.7). `katu http --window` opens a full window instead; outside a session the TUI runs directly in the terminal. Everything under `~/.katu/http/` is created 0700/0600 (§5.3).
+* **Non-Goals (v1):** cookie jar, multipart/file upload, auth wizards (raw headers cover Bearer/Basic), query-parameter table, streaming/SSE/websockets, proxy configuration UI, request chaining, GET/DELETE bodies.
+
 ---
 
 ## 5. Non-Functional Requirements
@@ -132,6 +142,11 @@ status_bar = "auto"        # auto | visible | hidden
 [ai]
 context_directory = "~/.katu/ai-contexts/"
 command = "claude"
+
+[http]
+environment = "local"     # {{var}} environment active on first launch
+history_limit = 200       # requests kept in ~/.katu/http/history.jsonl
+timeout_secs = 30
 
 [bindings]
 prefix = "ctrl+space"
@@ -176,3 +191,4 @@ split_horizontal = "alt + -"
 | 1.9 | 2026-07-19 | Introduces the project's brand identity: the name's Tupi-Guarani etymology (§1) and a logo. |
 | 1.10 | 2026-07-19 | Adds a `katu` status line theme built from the brand palette (§1, §4.6) — now the default, with `shugyo` demoted to an alternate built-in theme sharing the same layout. |
 | 1.11 | 2026-07-19 | Adds first-run onboarding (§4.2): a fresh install writes `katu.toml` to disk and prints a brief brand-colored confirmation before attaching, instead of silent in-memory defaults. Also replaces `katu --help`'s auto-generated output with a short semantic command map (full reference stays in docs/manual.md; `katu <command> --help` is unaffected) and adds a one-line brand tagline to `katu --version` when run interactively. |
+| 1.12 | 2026-07-20 | Adds the HTTP request tool (§4.9): `katu http` / `alt + r`, an httpie-in-a-popup for testing API endpoints — request builder with `$EDITOR` bodies, background sends with cancel, pretty-printed JSON responses, `{{var}}` environments (global + committable per-project file), JSONL history, and TOML collections. Popup-hosted state survives hide/show for free because the process lives in a pane; templates rather than resolved secrets are all that ever reaches disk (0700/0600). |
