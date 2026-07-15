@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub ui: UiConfig,
     pub ai: AiConfig,
+    pub http: HttpConfig,
     pub bindings: Bindings,
 }
 
@@ -67,6 +68,30 @@ impl Default for AiConfig {
             command: "claude".into(),
             notify: true,
             resume_flag: String::new(),
+        }
+    }
+}
+
+/// Settings for `katu http`, the HTTP request tool. The tool reads these
+/// itself when it starts; the server never needs them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpConfig {
+    /// Environment active on first launch (e.g. `"local"`). Empty means
+    /// none; the tool remembers later switches in its own state file.
+    pub environment: String,
+    /// Requests kept in `~/.katu/http/history.jsonl`; 0 disables history.
+    pub history_limit: usize,
+    /// Whole-request timeout, connection included.
+    pub timeout_secs: u64,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            environment: String::new(),
+            history_limit: 200,
+            timeout_secs: 30,
         }
     }
 }
@@ -253,6 +278,9 @@ mod tests {
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert!(config.ai.notify);
         assert_eq!(config.ai.resume_flag, "");
+        assert_eq!(config.http.environment, "");
+        assert_eq!(config.http.history_limit, 200);
+        assert_eq!(config.http.timeout_secs, 30);
         assert_eq!(config.bindings.prefix, "ctrl+space");
         assert_eq!(config.bindings.split_vertical, r"alt + \");
         assert_eq!(config.bindings.window_new, "alt + n");
@@ -290,6 +318,21 @@ mod tests {
         assert_eq!(config.ui.theme, "dark");
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.bindings, Bindings::default());
+        assert_eq!(config.http, HttpConfig::default());
+    }
+
+    #[test]
+    fn parses_http_section() {
+        let raw = r#"
+            [http]
+            environment = "staging"
+            history_limit = 50
+            timeout_secs = 5
+        "#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.http.environment, "staging");
+        assert_eq!(config.http.history_limit, 50);
+        assert_eq!(config.http.timeout_secs, 5);
     }
 
     #[test]
