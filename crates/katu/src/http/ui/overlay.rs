@@ -5,6 +5,7 @@
 use crate::palette::{fg, MATA, OCRE, PALHA};
 
 use super::super::app::{App, OverlayKind, OverlayState};
+use super::super::overlays;
 use super::{fit, visible_width, RESET, REVERSE};
 
 const MAX_WIDTH: usize = 72;
@@ -13,8 +14,8 @@ const MAX_VISIBLE: usize = 10;
 pub(super) fn draw_overlay(app: &App, state: &OverlayState, cols: u16, rows: u16) -> String {
     let width = MAX_WIDTH.min(cols as usize - 4);
     let inner = width - 2;
-    let items = app.overlay_items(state.kind);
-    let filtered = app.overlay_filtered(state);
+    let items = overlays::items(app, state.kind);
+    let filtered = overlays::filtered(app, state);
     let visible = MAX_VISIBLE.min(rows as usize - 6).max(1);
     // Keep the selection inside the window.
     let first = state.selected.saturating_sub(visible - 1);

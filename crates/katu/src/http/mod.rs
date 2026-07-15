@@ -9,7 +9,9 @@ mod app;
 mod editor;
 mod exec;
 mod highlight;
+mod input;
 mod model;
+mod overlays;
 mod store;
 mod ui;
 mod vars;
@@ -68,7 +70,7 @@ pub fn run() -> Result<()> {
         if event::poll(POLL_INTERVAL)? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    if let Some(effect) = app::handle_key(&mut app, key) {
+                    if let Some(effect) = input::handle_key(&mut app, key) {
                         perform(effect, &mut app, &store, &outcomes_tx, timeout, &mut in_flight)?;
                     }
                 }
