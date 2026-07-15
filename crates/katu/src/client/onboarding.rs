@@ -90,6 +90,9 @@ fn icon_row(row: usize) -> String {
     }
 }
 
+/// Visible width of the icon + gap + wordmark, before any centering pad.
+const LOGO_WIDTH: usize = ICON_WIDTH + ICON_GAP.len() + WORDMARK_WIDTH;
+
 /// The icon and wordmark side by side, centered in the terminal, with a
 /// short accent bar underneath the wordmark echoing the logo's own
 /// "waiting line + cursor" motif (Ocre, then a shorter Urucum block —
@@ -97,9 +100,16 @@ fn icon_row(row: usize) -> String {
 /// achievable in a character grid (no rounded corners, no diagonals,
 /// no custom typeface) — this reproduces the same colors, the same two
 /// cut-in glyphs, and the same layout instead.
+///
+/// On a terminal narrower than the logo, every row would wrap onto the
+/// next physical line mid-glyph — centering math can't fix that, so
+/// this skips the logo entirely rather than show something broken. The
+/// three text lines that follow are narrow enough to be safe regardless.
 fn print_logo(stdout: &mut impl Write, term_cols: u16) {
-    let logo_width = ICON_WIDTH + ICON_GAP.len() + WORDMARK_WIDTH;
-    let pad = " ".repeat(usize::from(term_cols).saturating_sub(logo_width) / 2);
+    if usize::from(term_cols) < LOGO_WIDTH + 4 {
+        return;
+    }
+    let pad = " ".repeat((usize::from(term_cols) - LOGO_WIDTH) / 2);
 
     for row in 0..7 {
         let _ = writeln!(stdout, "{pad}{}{ICON_GAP}{}", icon_row(row), wordmark_row(row));
@@ -167,11 +177,19 @@ mod tests {
     }
 
     #[test]
-    fn logo_never_underflows_on_a_narrow_terminal() {
+    fn logo_is_skipped_entirely_on_a_terminal_narrower_than_the_logo() {
+        // Every row would otherwise wrap mid-glyph onto the next physical
+        // line — skipping beats showing something broken.
         let mut buf = Vec::new();
-        print_logo(&mut buf, 10); // narrower than the logo itself
-        let out = String::from_utf8(buf).unwrap();
-        assert!(!out.is_empty());
+        print_logo(&mut buf, 10);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn logo_still_renders_right_at_the_minimum_width() {
+        let mut buf = Vec::new();
+        print_logo(&mut buf, (LOGO_WIDTH + 4) as u16);
+        assert!(!buf.is_empty());
     }
 
     #[test]
@@ -186,9 +204,8 @@ mod tests {
                 .chars()
                 .filter(|c| matches!(c, '█' | ' ' | '>' | '#'))
                 .collect();
-            // centering pad + icon (9) + gap (3) + wordmark (28)
-            let pad = (200usize.saturating_sub(9 + 3 + 28)) / 2;
-            assert_eq!(visible.chars().count(), pad + 9 + 3 + 28, "row: {row:?}");
+            let pad = (200 - LOGO_WIDTH) / 2;
+            assert_eq!(visible.chars().count(), pad + LOGO_WIDTH, "row: {row:?}");
         }
     }
 
