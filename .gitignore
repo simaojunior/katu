@@ -11,3 +11,6 @@ result
 
 # Local-only demo recording notes (may reference local credential paths)
 /demo/
+
+# Local-only session handoff notes
+/.handoff/
