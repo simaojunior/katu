@@ -1,12 +1,15 @@
 //! TUI state machine: what the screen shows and how keys change it.
-//! Pure with respect to the terminal — `handle_key` mutates an [`App`]
-//! and returns at most an [`Effect`] for the runtime loop to perform,
-//! so every transition is unit-testable.
+//! Pure with respect to the terminal and the network — `handle_key`
+//! mutates an [`App`] and returns at most an [`Effect`] for the runtime
+//! loop to perform, so every transition is unit-testable.
+
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::editor::Editor;
-use super::model::RequestSpec;
+use super::exec::ExecError;
+use super::model::{RequestSpec, ResponseData};
 
 /// Which field owns navigation highlighting and field-specific keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +18,9 @@ pub enum Focus {
     Url,
     Header(usize),
     Body,
+    /// The response pane; reached with Tab (or by a response arriving),
+    /// where j/k scroll instead of moving field focus.
+    Response,
 }
 
 /// Fields the inline editor can actually target. Method is cycled, the
@@ -30,14 +36,26 @@ pub enum EditTarget {
 pub enum Mode {
     Normal,
     Edit { target: EditTarget, editor: Editor },
+    InFlight { started: Instant },
 }
 
-/// Terminal-touching work `handle_key` can't do itself.
+/// Which half of the response the viewer shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseView {
+    Body,
+    Headers,
+}
+
+/// Work `handle_key` can't do itself (terminal or network).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Suspend the TUI and open `$EDITOR` on the request body.
     EditBody,
+    /// Resolve variables and fire the request on a background thread.
+    Send,
 }
+
+const HALF_PAGE: usize = 10;
 
 pub struct App {
     pub request: RequestSpec,
@@ -45,6 +63,13 @@ pub struct App {
     pub mode: Mode,
     /// One-line message (errors, mostly) shown until the next keypress.
     pub notice: Option<String>,
+    pub response: Option<ResponseData>,
+    pub response_view: ResponseView,
+    pub response_scroll: usize,
+    /// Bumped on every send *and* cancel: a landing outcome must match
+    /// it exactly, so a cancelled or superseded request can't clobber
+    /// newer state.
+    generation: u64,
     pub quit: bool,
 }
 
@@ -55,8 +80,56 @@ impl App {
             focus: Focus::Url,
             mode: Mode::Normal,
             notice: None,
+            response: None,
+            response_view: ResponseView::Body,
+            response_scroll: 0,
+            generation: 0,
             quit: false,
         }
+    }
+
+    /// Marks a request as in flight and returns the generation token
+    /// its outcome must carry.
+    pub fn start_in_flight(&mut self) -> u64 {
+        self.generation += 1;
+        self.mode = Mode::InFlight {
+            started: Instant::now(),
+        };
+        self.response_scroll = 0;
+        self.generation
+    }
+
+    /// Applies a background-thread outcome, unless it's stale.
+    pub fn apply_outcome(&mut self, generation: u64, result: Result<ResponseData, ExecError>) {
+        if generation != self.generation || !matches!(self.mode, Mode::InFlight { .. }) {
+            return;
+        }
+        self.mode = Mode::Normal;
+        match result {
+            Ok(response) => {
+                self.response = Some(response);
+                self.response_view = ResponseView::Body;
+                self.focus = Focus::Response;
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// Rows the current response view holds, for scroll clamping.
+    fn response_lines(&self) -> usize {
+        match (&self.response, self.response_view) {
+            (None, _) => 0,
+            (Some(response), ResponseView::Body) => response.body_text().lines().count(),
+            (Some(response), ResponseView::Headers) => response.headers.len(),
+        }
+    }
+
+    fn scroll_by(&mut self, delta: isize) {
+        let max = self.response_lines().saturating_sub(1);
+        self.response_scroll = self
+            .response_scroll
+            .saturating_add_signed(delta)
+            .min(max);
     }
 }
 
@@ -66,20 +139,62 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
         app.quit = true;
         return None;
     }
-    // Taking the mode out lets the arms borrow `app` freely; edit keys
-    // either finish the edit or put the editor back.
+    // Taking the mode out lets the arms borrow `app` freely; edit and
+    // in-flight keys either finish the state or put it back.
     match std::mem::replace(&mut app.mode, Mode::Normal) {
         Mode::Normal => normal_key(app, key),
         Mode::Edit { target, editor } => {
             edit_key(app, key, target, editor);
             None
         }
+        Mode::InFlight { started } => {
+            if key.code == KeyCode::Esc {
+                app.generation += 1;
+                app.notice = Some("cancelled".to_owned());
+            } else {
+                app.mode = Mode::InFlight { started };
+            }
+            None
+        }
     }
 }
 
 fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
+    let on_response = app.focus == Focus::Response;
     match key.code {
         KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('s') => return Some(Effect::Send),
+        KeyCode::Char('H') => {
+            if app.response.is_some() {
+                app.response_view = match app.response_view {
+                    ResponseView::Body => ResponseView::Headers,
+                    ResponseView::Headers => ResponseView::Body,
+                };
+                app.response_scroll = 0;
+            }
+        }
+        KeyCode::Tab => {
+            app.focus = match app.focus {
+                Focus::Response => Focus::Url,
+                _ if app.response.is_some() => Focus::Response,
+                unchanged => unchanged,
+            };
+        }
+        KeyCode::Esc if on_response => app.focus = Focus::Url,
+        KeyCode::Char('d') if on_response && key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.scroll_by(HALF_PAGE as isize);
+        }
+        KeyCode::Char('u') if on_response && key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.scroll_by(-(HALF_PAGE as isize));
+        }
+        KeyCode::Char('j') | KeyCode::Down if on_response => app.scroll_by(1),
+        KeyCode::Char('k') | KeyCode::Up if on_response => app.scroll_by(-1),
+        KeyCode::PageDown if on_response => app.scroll_by(2 * HALF_PAGE as isize),
+        KeyCode::PageUp if on_response => app.scroll_by(-2 * (HALF_PAGE as isize)),
+        KeyCode::Char('g') if on_response => app.response_scroll = 0,
+        KeyCode::Char('G') if on_response => {
+            app.response_scroll = app.response_lines().saturating_sub(1);
+        }
         KeyCode::Char('j') | KeyCode::Down => app.focus = neighbor(app, 1),
         KeyCode::Char('k') | KeyCode::Up => app.focus = neighbor(app, -1),
         KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Right
@@ -142,6 +257,7 @@ fn begin_edit(app: &mut App) -> Option<Effect> {
             };
         }
         Focus::Body => return Some(Effect::EditBody),
+        Focus::Response => {}
     }
     None
 }
@@ -198,7 +314,8 @@ fn remove_header(app: &mut App, index: usize) {
 }
 
 /// Focus moves through a fixed vertical order: method, url, each
-/// header, body. Clamped at both ends rather than wrapping.
+/// header, body. Clamped at both ends rather than wrapping; the
+/// response pane sits outside this order (Tab reaches it).
 fn neighbor(app: &App, step: isize) -> Focus {
     let header_count = app.request.headers.len();
     let order_len = 3 + header_count;
@@ -206,7 +323,7 @@ fn neighbor(app: &App, step: isize) -> Focus {
         Focus::Method => 0,
         Focus::Url => 1,
         Focus::Header(index) => 2 + index,
-        Focus::Body => 2 + header_count,
+        Focus::Body | Focus::Response => 2 + header_count,
     };
     let next = current
         .saturating_add_signed(step)
@@ -235,6 +352,17 @@ mod tests {
     fn type_text(app: &mut App, text: &str) {
         for ch in text.chars() {
             handle_key(app, key(KeyCode::Char(ch)));
+        }
+    }
+
+    fn canned_response(lines: usize) -> ResponseData {
+        ResponseData {
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![("content-type".into(), "text/plain".into())],
+            body: b"x\n".repeat(lines),
+            truncated: false,
+            duration_ms: 5,
         }
     }
 
@@ -372,5 +500,89 @@ mod tests {
             handle_key(&mut app, key(KeyCode::Enter)),
             Some(Effect::EditBody)
         );
+    }
+
+    #[test]
+    fn s_asks_for_a_send() {
+        let mut app = App::new();
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('s'))),
+            Some(Effect::Send)
+        );
+    }
+
+    #[test]
+    fn a_response_lands_and_grabs_focus() {
+        let mut app = App::new();
+        let generation = app.start_in_flight();
+        app.apply_outcome(generation, Ok(canned_response(3)));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.focus, Focus::Response);
+        assert!(app.response.is_some());
+    }
+
+    #[test]
+    fn a_stale_outcome_is_dropped() {
+        let mut app = App::new();
+        let stale = app.start_in_flight();
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.notice.as_deref(), Some("cancelled"));
+        app.apply_outcome(stale, Ok(canned_response(3)));
+        assert_eq!(app.response, None, "cancelled result must not land");
+    }
+
+    #[test]
+    fn a_failed_send_reports_in_the_notice_line() {
+        let mut app = App::new();
+        let generation = app.start_in_flight();
+        app.apply_outcome(generation, Err(ExecError::Http("connection refused".into())));
+        assert_eq!(app.notice.as_deref(), Some("connection refused"));
+        assert_eq!(app.response, None);
+    }
+
+    #[test]
+    fn keys_other_than_esc_are_ignored_while_in_flight() {
+        let mut app = App::new();
+        app.start_in_flight();
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        assert_eq!(app.request.headers, Vec::new());
+        assert!(matches!(app.mode, Mode::InFlight { .. }));
+    }
+
+    #[test]
+    fn response_scrolling_clamps_to_the_body() {
+        let mut app = App::new();
+        app.response = Some(canned_response(5));
+        app.focus = Focus::Response;
+        handle_key(&mut app, key(KeyCode::Char('G')));
+        assert_eq!(app.response_scroll, 4);
+        handle_key(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.response_scroll, 4, "clamped at the last line");
+        handle_key(&mut app, key(KeyCode::Char('g')));
+        assert_eq!(app.response_scroll, 0);
+        handle_key(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.response_scroll, 0, "clamped at the top");
+    }
+
+    #[test]
+    fn shift_h_toggles_between_body_and_headers() {
+        let mut app = App::new();
+        app.response = Some(canned_response(2));
+        handle_key(&mut app, key(KeyCode::Char('H')));
+        assert_eq!(app.response_view, ResponseView::Headers);
+        handle_key(&mut app, key(KeyCode::Char('H')));
+        assert_eq!(app.response_view, ResponseView::Body);
+    }
+
+    #[test]
+    fn tab_jumps_between_request_and_response() {
+        let mut app = App::new();
+        handle_key(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Url, "no response yet, nothing to jump to");
+        app.response = Some(canned_response(2));
+        handle_key(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Response);
+        handle_key(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Url);
     }
 }

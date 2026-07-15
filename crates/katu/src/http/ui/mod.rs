@@ -1,10 +1,15 @@
 //! Rendering: builds one full ANSI frame as bytes, switcher-style. No
 //! terminal calls here — geometry comes in, bytes go out, so tests can
-//! assert on exactly what would hit the screen.
+//! assert on exactly what would hit the screen. `request` draws the
+//! editable block, `response` the viewer; this module owns the frame
+//! skeleton and the shared drawing helpers.
 
-use crate::palette::{fg, MATA, OCRE, PALHA, URUCUM};
+mod request;
+mod response;
 
-use super::app::{App, EditTarget, Focus, Mode};
+use crate::palette::{fg, MATA, OCRE, PALHA};
+
+use super::app::App;
 use super::editor::Editor;
 
 /// Below this the frame degrades into a single notice line instead of
@@ -12,9 +17,12 @@ use super::editor::Editor;
 pub const MIN_COLS: u16 = 40;
 pub const MIN_ROWS: u16 = 8;
 
-const CLEAR: &str = "\x1b[2J\x1b[H";
-const RESET: &str = "\x1b[0m";
-const REVERSE: &str = "\x1b[7m";
+pub(super) const CLEAR: &str = "\x1b[2J\x1b[H";
+pub(super) const RESET: &str = "\x1b[0m";
+pub(super) const REVERSE: &str = "\x1b[7m";
+
+/// Rows the response block always claims: its separator and status row.
+const RESPONSE_CHROME: usize = 2;
 
 pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
     if cols < MIN_COLS || rows < MIN_ROWS {
@@ -22,109 +30,41 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
     }
     let width = cols as usize;
     let budget = rows as usize - 2;
-    let mut lines = vec![request_line(app, width)];
+
+    let mut request_rows = vec![request::request_line(app, width)];
     for index in 0..app.request.headers.len() {
-        lines.push(header_row(app, index, width));
+        request_rows.push(request::header_row(app, index, width));
     }
-    lines.push(body_row(app, width));
-    lines.truncate(budget);
-    let filler = budget - lines.len();
+    request_rows.push(request::body_row(app, width));
+    // Never let a tall header list squeeze the response out entirely.
+    request_rows.truncate(budget.saturating_sub(RESPONSE_CHROME + 1));
+
+    let avail = budget - request_rows.len() - RESPONSE_CHROME;
+    let response_rows = response::body_rows(app, width, avail);
 
     let mut frame = String::from(CLEAR);
     frame.push_str(&frame_top(" katu http ", width));
-    for line in &lines {
-        frame.push_str(line);
+    for row in &request_rows {
+        frame.push_str(row);
     }
-    for gap in 0..filler {
-        // The notice sits on the last empty row, right above the hints.
-        match app.notice.as_deref() {
-            Some(notice) if gap == filler - 1 => {
-                frame.push_str(&boxed_row(
-                    &format!("{}{}{RESET}", fg(URUCUM), fit(notice, width - 4)),
-                    width,
-                ));
-            }
-            _ => frame.push_str(&boxed_row("", width)),
-        }
+    frame.push_str(&response::separator(app, width));
+    frame.push_str(&response::status_row(app, width));
+    for row in &response_rows {
+        frame.push_str(row);
+    }
+    for _ in response_rows.len()..avail {
+        frame.push_str(&boxed_row("", width));
     }
     frame.push_str(&frame_bottom(
-        " j/k move · i edit · a header · d delete · b body · q quit ",
+        " s send · i edit · a header · b body · H headers · tab response · q quit ",
         width,
     ));
     frame.push_str(RESET);
     frame.into_bytes()
 }
 
-/// Method and URL share the first row; each is its own focus target.
-fn request_line(app: &App, width: usize) -> String {
-    let method = focusable(
-        app.request.method.as_str(),
-        fg(OCRE),
-        app.focus == Focus::Method && app.mode == Mode::Normal,
-    );
-    let url = match &app.mode {
-        Mode::Edit {
-            target: EditTarget::Url,
-            editor,
-        } => editor_span(editor),
-        _ if app.request.url.is_empty() => {
-            format!("{}(press i to type a url){RESET}", fg(MATA))
-        }
-        _ => focusable(
-            &fit(&app.request.url, width.saturating_sub(14)),
-            fg(PALHA),
-            app.focus == Focus::Url && app.mode == Mode::Normal,
-        ),
-    };
-    boxed_row(&format!("{method}  {url}"), width)
-}
-
-fn header_row(app: &App, index: usize, width: usize) -> String {
-    if let Mode::Edit {
-        target: EditTarget::Header(editing),
-        editor,
-    } = &app.mode
-    {
-        if *editing == index {
-            return boxed_row(&format!("  {}", editor_span(editor)), width);
-        }
-    }
-    let (name, value) = &app.request.headers[index];
-    let joined = fit(&format!("{name}: {value}"), width.saturating_sub(6));
-    let focused = app.focus == Focus::Header(index) && app.mode == Mode::Normal;
-    boxed_row(&format!("  {}", focusable(&joined, fg(PALHA), focused)), width)
-}
-
-fn body_row(app: &App, width: usize) -> String {
-    let label = format!("{}body{RESET}", fg(MATA));
-    let summary = if !app.request.method.allows_body() {
-        format!(
-            "{}(not sent for {}){RESET}",
-            fg(MATA),
-            app.request.method.as_str()
-        )
-    } else {
-        match &app.request.body {
-            None => format!("{}(press b to edit in $EDITOR){RESET}", fg(MATA)),
-            Some(body) => {
-                let first_line = body.lines().next().unwrap_or_default();
-                format!(
-                    "{}{} {}· {} B{RESET}",
-                    fg(PALHA),
-                    fit(first_line, width.saturating_sub(20)),
-                    fg(MATA),
-                    body.len()
-                )
-            }
-        }
-    };
-    let focused = app.focus == Focus::Body && app.mode == Mode::Normal;
-    let marker = if focused { REVERSE } else { "" };
-    boxed_row(&format!("{marker}{label}{marker}  {summary}"), width)
-}
-
 /// Paints `text` in `color`, reverse-video when it holds the focus.
-fn focusable(text: &str, color: String, focused: bool) -> String {
+pub(super) fn focusable(text: &str, color: String, focused: bool) -> String {
     if focused {
         format!("{color}{REVERSE}{text}{RESET}")
     } else {
@@ -133,7 +73,7 @@ fn focusable(text: &str, color: String, focused: bool) -> String {
 }
 
 /// Live editor content with a reverse-video cursor cell.
-fn editor_span(editor: &Editor) -> String {
+pub(super) fn editor_span(editor: &Editor) -> String {
     let mut span = fg(PALHA);
     for (index, ch) in editor
         .buffer
@@ -155,7 +95,7 @@ fn editor_span(editor: &Editor) -> String {
 }
 
 /// Wraps content in the frame's side borders, padding to `width` cells.
-fn boxed_row(content: &str, width: usize) -> String {
+pub(super) fn boxed_row(content: &str, width: usize) -> String {
     let pad = width.saturating_sub(visible_width(content) + 4);
     format!(
         "{}│{RESET} {content}{}{}│{RESET}\r\n",
@@ -189,7 +129,7 @@ fn frame_bottom(hint: &str, width: usize) -> String {
 }
 
 /// Truncates to `max` characters with a `…` marker.
-fn fit(text: &str, max: usize) -> String {
+pub(super) fn fit(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
@@ -199,7 +139,7 @@ fn fit(text: &str, max: usize) -> String {
 }
 
 /// Character-cell width of a string, ignoring SGR escape sequences.
-fn visible_width(text: &str) -> usize {
+pub(super) fn visible_width(text: &str) -> usize {
     let mut cells = 0;
     let mut in_escape = false;
     for ch in text.chars() {
@@ -218,12 +158,24 @@ fn visible_width(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::app::App;
-    use super::super::model::Method;
+    use super::super::app::{App, Focus};
+    use super::super::model::{Method, ResponseData};
+    use crate::palette::URUCUM;
     use super::*;
 
-    fn rendered(app: &App) -> String {
+    pub(crate) fn rendered(app: &App) -> String {
         String::from_utf8(draw(app, 80, 24)).expect("frames are valid UTF-8")
+    }
+
+    fn ok_response() -> ResponseData {
+        ResponseData {
+            status: 201,
+            status_text: "Created".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: b"{\"id\": 42}".to_vec(),
+            truncated: false,
+            duration_ms: 142,
+        }
     }
 
     #[test]
@@ -231,7 +183,7 @@ mod tests {
         let text = rendered(&App::new());
         assert!(text.contains(" katu http "), "missing title: {text}");
         assert!(text.contains("GET"), "missing method: {text}");
-        assert!(text.contains("j/k move"), "missing hints: {text}");
+        assert!(text.contains("s send"), "missing hints: {text}");
     }
 
     #[test]
@@ -262,11 +214,51 @@ mod tests {
     }
 
     #[test]
-    fn notice_renders_in_urucum_above_the_hints() {
+    fn notice_renders_in_urucum_on_the_status_row() {
         let mut app = App::new();
         app.notice = Some("unresolved: {{token}}".into());
         let text = rendered(&app);
         assert!(text.contains(&format!("{}unresolved: {{{{token}}}}", fg(URUCUM))));
+    }
+
+    #[test]
+    fn a_landed_response_shows_status_timing_size_and_body() {
+        let mut app = App::new();
+        app.response = Some(ok_response());
+        let text = rendered(&app);
+        assert!(text.contains("201 Created"), "missing status: {text}");
+        assert!(text.contains("142 ms"), "missing timing: {text}");
+        assert!(text.contains("10 B"), "missing size: {text}");
+        assert!(text.contains("{\"id\": 42}"), "missing body: {text}");
+    }
+
+    #[test]
+    fn headers_view_lists_response_headers() {
+        let mut app = App::new();
+        app.response = Some(ok_response());
+        app.response_view = super::super::app::ResponseView::Headers;
+        let text = rendered(&app);
+        assert!(text.contains("content-type: application/json"));
+    }
+
+    #[test]
+    fn in_flight_shows_a_spinner() {
+        let mut app = App::new();
+        app.start_in_flight();
+        let text = rendered(&app);
+        assert!(text.contains("sending"), "missing spinner label: {text}");
+    }
+
+    #[test]
+    fn scrolled_body_starts_at_the_scroll_line() {
+        let mut app = App::new();
+        let mut response = ok_response();
+        response.body = b"line-one\nline-two\nline-three".to_vec();
+        app.response = Some(response);
+        app.response_scroll = 2;
+        let text = rendered(&app);
+        assert!(text.contains("line-three"));
+        assert!(!text.contains("line-one"), "scrolled-off line still shown");
     }
 
     #[test]

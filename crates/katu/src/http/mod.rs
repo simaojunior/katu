@@ -7,15 +7,18 @@
 
 mod app;
 mod editor;
+mod exec;
 mod model;
 mod ui;
 mod vars;
 
 use std::io::Write;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEventKind};
+use katu_core::config::Config;
 
 use app::{App, Effect};
 
@@ -27,9 +30,24 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Runs the TUI in the current terminal until the user quits.
 pub fn run() -> Result<()> {
     let mut app = App::new();
+    let config = match Config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            // A broken katu.toml shouldn't keep the tool from opening.
+            app.notice = Some(format!("using defaults: {error}"));
+            Config::default()
+        }
+    };
+    let timeout = Duration::from_secs(config.http.timeout_secs);
+    let (outcomes_tx, outcomes_rx): (Sender<exec::Outcome>, Receiver<exec::Outcome>) =
+        std::sync::mpsc::channel();
+
     let _guard = TermGuard::enter()?;
     let mut out = std::io::stdout();
     loop {
+        while let Ok(outcome) = outcomes_rx.try_recv() {
+            app.apply_outcome(outcome.generation, outcome.result);
+        }
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
         out.write_all(&ui::draw(&app, cols, rows))?;
         out.flush()?;
@@ -38,6 +56,7 @@ pub fn run() -> Result<()> {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     match app::handle_key(&mut app, key) {
                         Some(Effect::EditBody) => edit_body(&mut app)?,
+                        Some(Effect::Send) => start_send(&mut app, &outcomes_tx, timeout),
                         None => {}
                     }
                 }
@@ -47,6 +66,30 @@ pub fn run() -> Result<()> {
         }
         if app.quit {
             return Ok(());
+        }
+    }
+}
+
+/// Resolves `{{vars}}` and fires the request on a background thread.
+/// Anything that stops the send (missing vars, no URL) lands in the
+/// notice line without ever leaving the client.
+fn start_send(app: &mut App, outcomes: &Sender<exec::Outcome>, timeout: Duration) {
+    // The active environment arrives with collections/environments
+    // support; until then every `{{var}}` is reported as unresolved.
+    let env = vars::Environment::new();
+    match exec::resolve(&app.request, &env) {
+        Err(missing) => app.notice = Some(missing.to_string()),
+        Ok(mut resolved) => {
+            if resolved.url.is_empty() {
+                app.notice = Some("nothing to send: the url is empty".to_owned());
+                return;
+            }
+            // `localhost:8000/users` is what one actually types.
+            if !resolved.url.contains("://") {
+                resolved.url = format!("http://{}", resolved.url);
+            }
+            let generation = app.start_in_flight();
+            exec::send_in_background(resolved, timeout, generation, outcomes.clone());
         }
     }
 }

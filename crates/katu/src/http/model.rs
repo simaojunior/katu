@@ -50,12 +50,13 @@ impl Method {
         Self::ALL[(self.position() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
-    /// Whether a request body is sent. GET-with-body is deliberately
-    /// unsupported; the UI greys the body row out for these.
+    /// Whether a request body is sent. GET-with-body (and DELETE-with-
+    /// body) are deliberately unsupported in v1; the UI greys the body
+    /// row out for these.
     pub fn allows_body(self) -> bool {
         match self {
-            Method::Post | Method::Put | Method::Patch | Method::Delete => true,
-            Method::Get | Method::Head | Method::Options => false,
+            Method::Post | Method::Put | Method::Patch => true,
+            Method::Get | Method::Delete | Method::Head | Method::Options => false,
         }
     }
 
@@ -87,6 +88,40 @@ pub struct RequestSpec {
     /// for request headers in practice.
     #[serde(with = "headers_as_table")]
     pub headers: Vec<(String, String)>,
+}
+
+/// What came back, size-capped and ready to render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseData {
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// True when the body hit the size cap and was cut off.
+    pub truncated: bool,
+    pub duration_ms: u64,
+}
+
+impl ResponseData {
+    /// Body as displayable text; refined (JSON pretty-printing, binary
+    /// detection) by the highlighting layer.
+    pub fn body_text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// `842 B`, `1.2 KB`, `3.4 MB` — a size a human parses at a glance.
+    pub fn size_label(&self) -> String {
+        const KB: f64 = 1024.0;
+        const MB: f64 = 1024.0 * 1024.0;
+        let bytes = self.body.len() as f64;
+        if bytes >= MB {
+            format!("{:.1} MB", bytes / MB)
+        } else if bytes >= KB {
+            format!("{:.1} KB", bytes / KB)
+        } else {
+            format!("{} B", self.body.len())
+        }
+    }
 }
 
 /// (De)serializes `Vec<(String, String)>` as a plain `name = "value"`
@@ -151,9 +186,9 @@ mod tests {
     #[test]
     fn body_is_only_sent_for_body_methods() {
         assert!(Method::Post.allows_body());
-        assert!(Method::Delete.allows_body());
+        assert!(Method::Put.allows_body());
         assert!(!Method::Get.allows_body());
-        assert!(!Method::Head.allows_body());
+        assert!(!Method::Delete.allows_body());
     }
 
     #[test]

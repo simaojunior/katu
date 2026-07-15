@@ -3,9 +3,6 @@
 //! nothing resolved (tokens included) ever needs to touch a screen
 //! buffer or a history file. Single pass, no nesting, no escapes.
 
-// Consumed by the send path (exec) landing in the next commit.
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 /// One environment's variables, e.g. `base_url` → `http://localhost:8000`.
