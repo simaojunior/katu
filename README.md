@@ -1,5 +1,9 @@
 <img src="assets/logo.svg" alt="Katu" width="450">
 
+[![CI](https://github.com/simaojunior/katu/actions/workflows/ci.yml/badge.svg)](https://github.com/simaojunior/katu/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![GitHub](https://img.shields.io/badge/GitHub-simaojunior%2Fkatu-181717?logo=github)](https://github.com/simaojunior/katu)
+
 A minimalist terminal multiplexer with first-class AI context.
 
 Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `list`, `stop`. Sessions survive disconnects. Each session exposes its own AI context file through `KATU_AI_CONTEXT`, so your AI assistant switches context when you switch sessions — without Katu ever talking to an AI API itself.
