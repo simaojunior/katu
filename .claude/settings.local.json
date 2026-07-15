@@ -1,9 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(nix develop *)",
-      "Bash(git add *)",
-      "Bash(git commit *)"
-    ]
-  }
-}
