@@ -103,12 +103,6 @@ pub struct ResponseData {
 }
 
 impl ResponseData {
-    /// Body as displayable text; refined (JSON pretty-printing, binary
-    /// detection) by the highlighting layer.
-    pub fn body_text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
-    }
-
     /// `842 B`, `1.2 KB`, `3.4 MB` — a size a human parses at a glance.
     pub fn size_label(&self) -> String {
         const KB: f64 = 1024.0;

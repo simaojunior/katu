@@ -8,6 +8,7 @@
 mod app;
 mod editor;
 mod exec;
+mod highlight;
 mod model;
 mod ui;
 mod vars;

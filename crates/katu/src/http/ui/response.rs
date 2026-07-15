@@ -5,7 +5,7 @@
 use crate::palette::{fg, MATA, OCRE, PALHA, URUCUM};
 
 use super::super::app::{App, Focus, Mode, ResponseView};
-use super::{boxed_row, fit, RESET, REVERSE};
+use super::{boxed_row, fit, fit_ansi, RESET, REVERSE};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -70,31 +70,24 @@ fn view_suffix(view: ResponseView) -> &'static str {
 }
 
 /// The scrolled window of body (or header) lines that fits in `avail`.
+/// Body lines arrive pre-colored from the highlighter; header lines are
+/// styled here.
 pub(super) fn body_rows(app: &App, width: usize, avail: usize) -> Vec<String> {
     let Some(response) = &app.response else {
         return Vec::new();
     };
     let lines: Vec<String> = match app.response_view {
-        ResponseView::Body => response
-            .body_text()
-            .lines()
-            .map(|line| line.to_owned())
-            .collect(),
+        ResponseView::Body => app.body_lines.clone(),
         ResponseView::Headers => response
             .headers
             .iter()
-            .map(|(name, value)| format!("{name}: {value}"))
+            .map(|(name, value)| format!("{}{name}{}: {}{value}{RESET}", fg(OCRE), fg(MATA), fg(PALHA)))
             .collect(),
     };
     lines
         .iter()
         .skip(app.response_scroll)
         .take(avail)
-        .map(|line| {
-            boxed_row(
-                &format!("{}{}{RESET}", fg(PALHA), fit(line, width.saturating_sub(4))),
-                width,
-            )
-        })
+        .map(|line| boxed_row(&fit_ansi(line, width.saturating_sub(4)), width))
         .collect()
 }

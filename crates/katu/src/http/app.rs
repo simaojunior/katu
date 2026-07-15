@@ -64,6 +64,9 @@ pub struct App {
     /// One-line message (errors, mostly) shown until the next keypress.
     pub notice: Option<String>,
     pub response: Option<ResponseData>,
+    /// The response body pre-rendered as colored display lines — JSON
+    /// parsing/pretty-printing happens once per response, not per frame.
+    pub body_lines: Vec<String>,
     pub response_view: ResponseView,
     pub response_scroll: usize,
     /// Bumped on every send *and* cancel: a landing outcome must match
@@ -81,6 +84,7 @@ impl App {
             mode: Mode::Normal,
             notice: None,
             response: None,
+            body_lines: Vec::new(),
             response_view: ResponseView::Body,
             response_scroll: 0,
             generation: 0,
@@ -107,6 +111,7 @@ impl App {
         self.mode = Mode::Normal;
         match result {
             Ok(response) => {
+                self.body_lines = super::highlight::body_lines(&response);
                 self.response = Some(response);
                 self.response_view = ResponseView::Body;
                 self.focus = Focus::Response;
@@ -119,7 +124,7 @@ impl App {
     fn response_lines(&self) -> usize {
         match (&self.response, self.response_view) {
             (None, _) => 0,
-            (Some(response), ResponseView::Body) => response.body_text().lines().count(),
+            (Some(_), ResponseView::Body) => self.body_lines.len(),
             (Some(response), ResponseView::Headers) => response.headers.len(),
         }
     }
@@ -549,11 +554,16 @@ mod tests {
         assert!(matches!(app.mode, Mode::InFlight { .. }));
     }
 
+    fn land_response(app: &mut App, response: ResponseData) {
+        let generation = app.start_in_flight();
+        app.apply_outcome(generation, Ok(response));
+    }
+
     #[test]
     fn response_scrolling_clamps_to_the_body() {
         let mut app = App::new();
-        app.response = Some(canned_response(5));
-        app.focus = Focus::Response;
+        land_response(&mut app, canned_response(5));
+        assert_eq!(app.focus, Focus::Response);
         handle_key(&mut app, key(KeyCode::Char('G')));
         assert_eq!(app.response_scroll, 4);
         handle_key(&mut app, key(KeyCode::Char('j')));
@@ -567,7 +577,7 @@ mod tests {
     #[test]
     fn shift_h_toggles_between_body_and_headers() {
         let mut app = App::new();
-        app.response = Some(canned_response(2));
+        land_response(&mut app, canned_response(2));
         handle_key(&mut app, key(KeyCode::Char('H')));
         assert_eq!(app.response_view, ResponseView::Headers);
         handle_key(&mut app, key(KeyCode::Char('H')));
@@ -579,7 +589,10 @@ mod tests {
         let mut app = App::new();
         handle_key(&mut app, key(KeyCode::Tab));
         assert_eq!(app.focus, Focus::Url, "no response yet, nothing to jump to");
-        app.response = Some(canned_response(2));
+        land_response(&mut app, canned_response(2));
+        assert_eq!(app.focus, Focus::Response);
+        handle_key(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Url);
         handle_key(&mut app, key(KeyCode::Tab));
         assert_eq!(app.focus, Focus::Response);
         handle_key(&mut app, key(KeyCode::Tab));

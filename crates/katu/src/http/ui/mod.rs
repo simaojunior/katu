@@ -128,6 +128,36 @@ fn frame_bottom(hint: &str, width: usize) -> String {
     )
 }
 
+/// Like [`fit`], but SGR-aware: escape sequences pass through free of
+/// charge, only visible cells count, and a cut always ends reset so a
+/// half-open color can't bleed into the border.
+pub(super) fn fit_ansi(text: &str, max: usize) -> String {
+    if visible_width(text) <= max {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut cells = 0;
+    let mut in_escape = false;
+    for ch in text.chars() {
+        if in_escape {
+            out.push(ch);
+            in_escape = ch != 'm';
+        } else if ch == '\x1b' {
+            out.push(ch);
+            in_escape = true;
+        } else {
+            if cells + 1 >= max {
+                break;
+            }
+            out.push(ch);
+            cells += 1;
+        }
+    }
+    out.push_str(RESET);
+    out.push('…');
+    out
+}
+
 /// Truncates to `max` characters with a `…` marker.
 pub(super) fn fit(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -178,6 +208,11 @@ mod tests {
         }
     }
 
+    fn land(app: &mut App, response: ResponseData) {
+        let generation = app.start_in_flight();
+        app.apply_outcome(generation, Ok(response));
+    }
+
     #[test]
     fn frame_shows_title_method_and_hint_line() {
         let text = rendered(&App::new());
@@ -224,21 +259,23 @@ mod tests {
     #[test]
     fn a_landed_response_shows_status_timing_size_and_body() {
         let mut app = App::new();
-        app.response = Some(ok_response());
+        land(&mut app, ok_response());
         let text = rendered(&app);
         assert!(text.contains("201 Created"), "missing status: {text}");
         assert!(text.contains("142 ms"), "missing timing: {text}");
         assert!(text.contains("10 B"), "missing size: {text}");
-        assert!(text.contains("{\"id\": 42}"), "missing body: {text}");
+        assert!(text.contains("\"id\""), "missing pretty body: {text}");
+        assert!(text.contains("42"), "missing body value: {text}");
     }
 
     #[test]
     fn headers_view_lists_response_headers() {
         let mut app = App::new();
-        app.response = Some(ok_response());
+        land(&mut app, ok_response());
         app.response_view = super::super::app::ResponseView::Headers;
         let text = rendered(&app);
-        assert!(text.contains("content-type: application/json"));
+        assert!(text.contains("content-type"), "{text}");
+        assert!(text.contains("application/json"), "{text}");
     }
 
     #[test]
@@ -253,8 +290,9 @@ mod tests {
     fn scrolled_body_starts_at_the_scroll_line() {
         let mut app = App::new();
         let mut response = ok_response();
+        response.headers = vec![("content-type".into(), "text/plain".into())];
         response.body = b"line-one\nline-two\nline-three".to_vec();
-        app.response = Some(response);
+        land(&mut app, response);
         app.response_scroll = 2;
         let text = rendered(&app);
         assert!(text.contains("line-three"));
