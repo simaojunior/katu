@@ -1,8 +1,12 @@
-<img src="assets/logo.svg" alt="Katu" width="450">
+<div align="center">
+
+<img src="assets/logo.svg" alt="Katu" width="600">
 
 [![CI](https://github.com/simaojunior/katu/actions/workflows/ci.yml/badge.svg)](https://github.com/simaojunior/katu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![GitHub](https://img.shields.io/badge/GitHub-simaojunior%2Fkatu-181717?logo=github)](https://github.com/simaojunior/katu)
+
+</div>
 
 A minimalist terminal multiplexer with first-class AI context.
 
