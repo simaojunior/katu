@@ -1,6 +1,7 @@
 mod agents;
 mod cli;
 mod client;
+mod http;
 mod palette;
 mod server;
 

@@ -157,6 +157,13 @@ pub fn capture(session: Option<String>, pane: u32) -> Result<()> {
     }
 }
 
+/// Launches the HTTP request tool. In-session popup/window dispatch
+/// arrives with the server protocol support; until then — and always
+/// outside a session — the TUI runs right here in the caller's terminal.
+pub fn http(_window: bool) -> Result<()> {
+    crate::http::run()
+}
+
 /// Launches an AI agent (PRD §4.3): inside a session, a floating popup
 /// (or a window with `--window`) running the configured AI command;
 /// outside, a dedicated `ai-<dir>` session for the current directory.

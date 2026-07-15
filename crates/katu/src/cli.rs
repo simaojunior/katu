@@ -53,6 +53,13 @@ pub enum Command {
         #[arg(long)]
         window: bool,
     },
+    /// Test API endpoints from a mini TUI: build a request, send it,
+    /// inspect the response — a floating popup inside a session
+    Http {
+        /// Open a full window instead of the popup
+        #[arg(long)]
+        window: bool,
+    },
     /// List AI agents running inside katu sessions
     Agents {
         /// Pick an agent with fzf and jump to it
@@ -127,6 +134,7 @@ pub fn run() -> Result<()> {
         Some(Command::List) => client::list(),
         Some(Command::Stop { name, all }) => client::stop(name, all),
         Some(Command::Ai { window }) => client::ai(window),
+        Some(Command::Http { window }) => client::http(window),
         Some(Command::Agents { pick }) => client::agents(pick),
         Some(Command::Reload) => client::reload(),
         Some(Command::Resurrect) => client::resurrect(),
