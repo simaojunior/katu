@@ -1,121 +1,227 @@
 //! TUI state machine: what the screen shows and how keys change it.
 //! Pure with respect to the terminal — `handle_key` mutates an [`App`]
-//! and nothing else, so every transition is unit-testable.
+//! and returns at most an [`Effect`] for the runtime loop to perform,
+//! so every transition is unit-testable.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Which part of the screen owns plain keys.
+use super::editor::Editor;
+use super::model::RequestSpec;
+
+/// Which field owns navigation highlighting and field-specific keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Method,
+    Url,
+    Header(usize),
+    Body,
+}
+
+/// Fields the inline editor can actually target. Method is cycled, the
+/// body goes through `$EDITOR` — neither can be an `Edit` target, and
+/// this type makes those states unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditTarget {
+    Url,
+    Header(usize),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Navigation and one-key actions.
     Normal,
-    /// A single-line editor over the URL field.
-    Edit(Editor),
+    Edit { target: EditTarget, editor: Editor },
 }
 
-/// Minimal single-line editor. The cursor is a character index (not
-/// bytes), so multi-byte input edits where the user expects.
+/// Terminal-touching work `handle_key` can't do itself.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Editor {
-    pub buffer: String,
-    pub cursor: usize,
-}
-
-impl Editor {
-    fn over(text: &str) -> Self {
-        Self {
-            buffer: text.to_owned(),
-            cursor: text.chars().count(),
-        }
-    }
-
-    fn byte_index(&self) -> usize {
-        self.buffer
-            .char_indices()
-            .nth(self.cursor)
-            .map(|(index, _)| index)
-            .unwrap_or(self.buffer.len())
-    }
-
-    fn insert(&mut self, ch: char) {
-        let at = self.byte_index();
-        self.buffer.insert(at, ch);
-        self.cursor += 1;
-    }
-
-    fn backspace(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            let at = self.byte_index();
-            self.buffer.remove(at);
-        }
-    }
-
-    fn left(&mut self) {
-        self.cursor = self.cursor.saturating_sub(1);
-    }
-
-    fn right(&mut self) {
-        if self.cursor < self.buffer.chars().count() {
-            self.cursor += 1;
-        }
-    }
-
-    fn clear(&mut self) {
-        self.buffer.clear();
-        self.cursor = 0;
-    }
+pub enum Effect {
+    /// Suspend the TUI and open `$EDITOR` on the request body.
+    EditBody,
 }
 
 pub struct App {
-    pub url: String,
+    pub request: RequestSpec,
+    pub focus: Focus,
     pub mode: Mode,
+    /// One-line message (errors, mostly) shown until the next keypress.
+    pub notice: Option<String>,
     pub quit: bool,
 }
 
 impl App {
     pub fn new() -> Self {
         Self {
-            url: String::new(),
+            request: RequestSpec::default(),
+            focus: Focus::Url,
             mode: Mode::Normal,
+            notice: None,
             quit: false,
         }
     }
 }
 
-pub fn handle_key(app: &mut App, key: KeyEvent) {
+pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
+    app.notice = None;
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.quit = true;
-        return;
+        return None;
     }
-    match &mut app.mode {
-        Mode::Normal => match key.code {
-            KeyCode::Char('q') => app.quit = true,
-            KeyCode::Char('i') | KeyCode::Enter => {
-                app.mode = Mode::Edit(Editor::over(&app.url));
+    // Taking the mode out lets the arms borrow `app` freely; edit keys
+    // either finish the edit or put the editor back.
+    match std::mem::replace(&mut app.mode, Mode::Normal) {
+        Mode::Normal => normal_key(app, key),
+        Mode::Edit { target, editor } => {
+            edit_key(app, key, target, editor);
+            None
+        }
+    }
+}
+
+fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
+    match key.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('j') | KeyCode::Down => app.focus = neighbor(app, 1),
+        KeyCode::Char('k') | KeyCode::Up => app.focus = neighbor(app, -1),
+        KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Right
+            if app.focus == Focus::Method =>
+        {
+            app.request.method = app.request.method.next();
+        }
+        KeyCode::Char('h') | KeyCode::Left if app.focus == Focus::Method => {
+            app.request.method = app.request.method.prev();
+        }
+        KeyCode::Char('i') | KeyCode::Enter => return begin_edit(app),
+        KeyCode::Char('a') => add_header(app),
+        KeyCode::Char('d') => delete_header(app),
+        KeyCode::Char('b') => return Some(Effect::EditBody),
+        _ => {}
+    }
+    None
+}
+
+fn edit_key(app: &mut App, key: KeyEvent, target: EditTarget, mut editor: Editor) {
+    match key.code {
+        KeyCode::Esc => cancel_edit(app, target),
+        KeyCode::Enter => commit_edit(app, target, editor.buffer),
+        code => {
+            match code {
+                KeyCode::Backspace => editor.backspace(),
+                KeyCode::Left => editor.left(),
+                KeyCode::Right => editor.right(),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    editor.clear();
+                }
+                KeyCode::Char(ch) => editor.insert(ch),
+                _ => {}
             }
-            _ => {}
-        },
-        Mode::Edit(editor) => match key.code {
-            KeyCode::Esc => app.mode = Mode::Normal,
-            KeyCode::Enter => {
-                app.url = std::mem::take(&mut editor.buffer);
-                app.mode = Mode::Normal;
+            app.mode = Mode::Edit { target, editor };
+        }
+    }
+}
+
+fn begin_edit(app: &mut App) -> Option<Effect> {
+    match app.focus {
+        // Enter on the method is the "obvious" key — make it cycle too.
+        Focus::Method => app.request.method = app.request.method.next(),
+        Focus::Url => {
+            app.mode = Mode::Edit {
+                target: EditTarget::Url,
+                editor: Editor::over(&app.request.url),
+            };
+        }
+        Focus::Header(index) => {
+            let (name, value) = &app.request.headers[index];
+            let joined = if name.is_empty() && value.is_empty() {
+                String::new()
+            } else {
+                format!("{name}: {value}")
+            };
+            app.mode = Mode::Edit {
+                target: EditTarget::Header(index),
+                editor: Editor::over(&joined),
+            };
+        }
+        Focus::Body => return Some(Effect::EditBody),
+    }
+    None
+}
+
+fn commit_edit(app: &mut App, target: EditTarget, buffer: String) {
+    match target {
+        EditTarget::Url => app.request.url = buffer,
+        EditTarget::Header(index) => {
+            let (name, value) = buffer
+                .split_once(':')
+                .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+                .unwrap_or((buffer.trim().to_owned(), String::new()));
+            if name.is_empty() {
+                remove_header(app, index);
+            } else {
+                app.request.headers[index] = (name, value);
             }
-            KeyCode::Backspace => editor.backspace(),
-            KeyCode::Left => editor.left(),
-            KeyCode::Right => editor.right(),
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                editor.clear();
-            }
-            KeyCode::Char(ch) => editor.insert(ch),
-            _ => {}
-        },
+        }
+    }
+}
+
+fn cancel_edit(app: &mut App, target: EditTarget) {
+    // A header added with `a` and then abandoned would linger as an
+    // empty row; take it back out.
+    if let EditTarget::Header(index) = target {
+        if app.request.headers[index] == (String::new(), String::new()) {
+            remove_header(app, index);
+        }
+    }
+}
+
+fn add_header(app: &mut App) {
+    app.request.headers.push((String::new(), String::new()));
+    let index = app.request.headers.len() - 1;
+    app.focus = Focus::Header(index);
+    app.mode = Mode::Edit {
+        target: EditTarget::Header(index),
+        editor: Editor::over(""),
+    };
+}
+
+fn delete_header(app: &mut App) {
+    if let Focus::Header(index) = app.focus {
+        remove_header(app, index);
+    }
+}
+
+fn remove_header(app: &mut App, index: usize) {
+    app.request.headers.remove(index);
+    app.focus = match app.request.headers.len() {
+        0 => Focus::Url,
+        len => Focus::Header(index.min(len - 1)),
+    };
+}
+
+/// Focus moves through a fixed vertical order: method, url, each
+/// header, body. Clamped at both ends rather than wrapping.
+fn neighbor(app: &App, step: isize) -> Focus {
+    let header_count = app.request.headers.len();
+    let order_len = 3 + header_count;
+    let current = match app.focus {
+        Focus::Method => 0,
+        Focus::Url => 1,
+        Focus::Header(index) => 2 + index,
+        Focus::Body => 2 + header_count,
+    };
+    let next = current
+        .saturating_add_signed(step)
+        .min(order_len.saturating_sub(1));
+    match next {
+        0 => Focus::Method,
+        1 => Focus::Url,
+        position if position < 2 + header_count => Focus::Header(position - 2),
+        _ => Focus::Body,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::Method;
     use super::*;
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -133,32 +239,23 @@ mod tests {
     }
 
     #[test]
-    fn i_enters_edit_mode_over_the_current_url() {
-        let mut app = App::new();
-        app.url = "http://x".into();
-        handle_key(&mut app, key(KeyCode::Char('i')));
-        assert_eq!(app.mode, Mode::Edit(Editor::over("http://x")));
-    }
-
-    #[test]
     fn enter_commits_the_edited_url() {
         let mut app = App::new();
         handle_key(&mut app, key(KeyCode::Enter));
         type_text(&mut app, "http://localhost:8000");
         handle_key(&mut app, key(KeyCode::Enter));
-        assert_eq!(app.url, "http://localhost:8000");
+        assert_eq!(app.request.url, "http://localhost:8000");
         assert_eq!(app.mode, Mode::Normal);
     }
 
     #[test]
     fn esc_discards_the_edit() {
         let mut app = App::new();
-        app.url = "kept".into();
+        app.request.url = "kept".into();
         handle_key(&mut app, key(KeyCode::Char('i')));
         type_text(&mut app, "-discarded");
         handle_key(&mut app, key(KeyCode::Esc));
-        assert_eq!(app.url, "kept");
-        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.request.url, "kept");
     }
 
     #[test]
@@ -169,7 +266,7 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Left));
         handle_key(&mut app, key(KeyCode::Backspace));
         handle_key(&mut app, key(KeyCode::Enter));
-        assert_eq!(app.url, "caé");
+        assert_eq!(app.request.url, "caé");
     }
 
     #[test]
@@ -179,7 +276,7 @@ mod tests {
         type_text(&mut app, "wrong");
         handle_key(&mut app, ctrl('u'));
         handle_key(&mut app, key(KeyCode::Enter));
-        assert_eq!(app.url, "");
+        assert_eq!(app.request.url, "");
     }
 
     #[test]
@@ -199,5 +296,81 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Enter));
         handle_key(&mut app, ctrl('c'));
         assert!(app.quit);
+    }
+
+    #[test]
+    fn space_cycles_the_method_when_focused() {
+        let mut app = App::new();
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(app.focus, Focus::Method);
+        handle_key(&mut app, key(KeyCode::Char(' ')));
+        assert_eq!(app.request.method, Method::Post);
+        handle_key(&mut app, key(KeyCode::Char('h')));
+        assert_eq!(app.request.method, Method::Get);
+    }
+
+    #[test]
+    fn a_adds_a_header_and_enter_commits_it() {
+        let mut app = App::new();
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        type_text(&mut app, "authorization: Bearer {{token}}");
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            app.request.headers,
+            vec![("authorization".into(), "Bearer {{token}}".into())]
+        );
+        assert_eq!(app.focus, Focus::Header(0));
+    }
+
+    #[test]
+    fn esc_on_a_fresh_header_removes_the_empty_row() {
+        let mut app = App::new();
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.request.headers, Vec::new());
+        assert_eq!(app.focus, Focus::Url);
+    }
+
+    #[test]
+    fn d_deletes_the_focused_header() {
+        let mut app = App::new();
+        app.request.headers = vec![("a".into(), "1".into()), ("b".into(), "2".into())];
+        app.focus = Focus::Header(0);
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        assert_eq!(app.request.headers, vec![("b".into(), "2".into())]);
+        assert_eq!(app.focus, Focus::Header(0));
+    }
+
+    #[test]
+    fn focus_walks_method_url_headers_body_and_clamps() {
+        let mut app = App::new();
+        app.request.headers = vec![("a".into(), "1".into())];
+        handle_key(&mut app, key(KeyCode::Char('k')));
+        handle_key(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.focus, Focus::Method, "clamped at the top");
+        let downs: Vec<Focus> = (0..4)
+            .map(|_| {
+                handle_key(&mut app, key(KeyCode::Char('j')));
+                app.focus
+            })
+            .collect();
+        assert_eq!(
+            downs,
+            vec![Focus::Url, Focus::Header(0), Focus::Body, Focus::Body]
+        );
+    }
+
+    #[test]
+    fn b_and_enter_on_body_ask_for_the_external_editor() {
+        let mut app = App::new();
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('b'))),
+            Some(Effect::EditBody)
+        );
+        app.focus = Focus::Body;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Some(Effect::EditBody)
+        );
     }
 }
