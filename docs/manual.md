@@ -405,6 +405,27 @@ A malformed color (anything but `#rrggbb`) is a config error: the file is
 rejected and the previously running configuration is kept, the same as
 any other bad edit.
 
+### [themes.<name>.statusline]
+
+A custom theme may also compose its status bar from segments instead of
+using the default tab-bar layout. List the segments for each side, and
+toggle separators and Nerd Font icons:
+
+```toml
+[themes.solarized.statusline]
+left       = ["identity", "tabs"]   # session:window.pane, then window tabs
+right      = ["clock", "battery", "session"]
+separators = true                    # the ▕ between tabs
+icons      = false                   # drop every Nerd Font glyph (font-free)
+```
+
+Segments: `session` (name block), `tabs` (numbered window tabs with cwd,
+process icon, and agent marker), `clock` (date and time), `battery`,
+`host` (hostname), `username`, and `identity` (`session:window.pane`).
+Any omitted field keeps its default, and omitting the whole block leaves
+the theme on the default tab bar. With `icons = false` the bar needs no
+Nerd Font. The built-in themes' layouts are fixed and unaffected.
+
 ### [ui] status_bar
 
 - `auto` (default) — hidden with one window, shown from the second on.
