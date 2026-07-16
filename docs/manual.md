@@ -369,6 +369,42 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   Nerd Font.
 - `minimal` — a plain reverse-video bar that works on any terminal.
 
+To define your own, name it under `[themes.<name>]` and select it with
+`theme = "<name>"`. The built-in names above are reserved, so a
+`[themes.katu]` is ignored and the built-in wins; an unknown `theme`
+value falls back to `katu`.
+
+### [themes.<name>]
+
+A custom theme sets a small semantic palette as `#rrggbb` colors. Every
+field is optional and inherits Katu's value when omitted, so a one-line
+theme that only recolors the accent is valid. The colors drive both the
+status bar and the `katu http` popup (whose focus is painted in `accent`).
+
+```toml
+[ui]
+theme = "solarized"
+
+[themes.solarized]
+accent     = "#268bd2"   # active window, session block, http focus
+foreground = "#839496"   # primary text
+background = "#002b36"    # bar background
+muted      = "#586e75"    # inactive tabs, separators, supporting text
+attention  = "#b58900"    # date block and the "agent waiting" marker
+# Optional per-state agent markers; each defaults to the role it echoes
+# (waiting -> attention, busy -> accent, idle -> muted):
+agent_waiting = "#b58900"
+agent_busy    = "#dc322f"
+agent_idle    = "#586e75"
+
+[themes.nord]
+accent = "#88c0d0"        # everything else inherited from katu
+```
+
+A malformed color (anything but `#rrggbb`) is a config error: the file is
+rejected and the previously running configuration is kept, the same as
+any other bad edit.
+
 ### [ui] status_bar
 
 - `auto` (default) — hidden with one window, shown from the second on.
