@@ -49,7 +49,7 @@ Detach with `ctrl+space` then `d`. The shell keeps running in the background.
 
 ## Keybindings
 
-Defaults are wezterm-style Alt chords, with a `ctrl+space` prefix for the rest:
+Defaults are my preference keybinding Alt chords, with a `ctrl+space` prefix for the rest:
 
 | Keys         | Action                                  |
 | ------------ | --------------------------------------- |
@@ -193,6 +193,12 @@ katu agents --pick   # fzf picker; enter jumps to the agent's pane
 ```
 
 `alt` `a` toggles the AI popup: a floating pane over your work, tmux `display-popup` style. Hiding it keeps the agent running. `alt` `u` opens the agent picker in a popup, and `alt` `p` gives you a scratch-shell popup. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
+
+<div align="center">
+
+<img src="assets/screenshot-popup.png" alt="A floating scratch-shell popup hovering over a full-screen editor session" width="820">
+
+</div>
 
 When an agent transitions to waiting for you, katu also sends an OSC 9 terminal notification (`[ai] notify`, on by default) — so you don't have to keep glancing at the bar to know an agent anywhere in the session needs attention. Needs a terminal that supports OSC 9 (iTerm2, wezterm, kitty, and foot do); unsupported terminals just ignore it.
 
