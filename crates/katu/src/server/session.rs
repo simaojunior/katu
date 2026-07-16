@@ -103,6 +103,12 @@ pub enum SessionMsg {
         pane: u32,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    /// Capture a pane addressed by (window, pane); window 0 is the popups.
+    CaptureAt {
+        window: u32,
+        pane: u32,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
     /// Every pane as (window, pane, shell pid), both indices 1-based.
     Panes {
         reply: oneshot::Sender<Vec<(u32, u32, Option<u32>)>>,
@@ -182,6 +188,21 @@ impl SessionHandle {
         let (reply, rx) = oneshot::channel();
         self.msg_tx
             .send(SessionMsg::Capture { pane, reply })
+            .map_err(|_| "session has already ended".to_string())?;
+        rx.await
+            .map_err(|_| "session has already ended".to_string())?
+    }
+
+    /// Captures a pane by (window, pane) address (window 0 = popups), for
+    /// the agent picker's preview.
+    pub async fn capture_at(&self, window: u32, pane: u32) -> Result<String, String> {
+        let (reply, rx) = oneshot::channel();
+        self.msg_tx
+            .send(SessionMsg::CaptureAt {
+                window,
+                pane,
+                reply,
+            })
             .map_err(|_| "session has already ended".to_string())?;
         rx.await
             .map_err(|_| "session has already ended".to_string())?
@@ -283,7 +304,7 @@ pub fn spawn(
         panes: HashMap::new(),
         next_pane_id: 1,
         scroll: None,
-        popups: HashMap::new(),
+        popups: Vec::new(),
         popup_restore: None,
         output_tx,
         msg_tx: msg_tx.clone(),
@@ -354,7 +375,7 @@ pub fn restore(
         panes: HashMap::new(),
         next_pane_id: 1,
         scroll: None,
-        popups: HashMap::new(),
+        popups: Vec::new(),
         popup_restore: None,
         output_tx,
         msg_tx: msg_tx.clone(),
@@ -464,8 +485,15 @@ fn parse_copy_key(bytes: &[u8]) -> (CopyKey, usize) {
     }
 }
 
-/// A floating pane drawn over the active window.
+/// A floating pane drawn over the active window. Shell/http/picker are
+/// singletons; agents are one per working directory, so several can coexist
+/// (one visible at a time) and `alt+a` reaches the agent for the directory
+/// you're in.
 struct Popup {
+    kind: PopupKind,
+    /// The directory the process runs in. Agents are keyed by it; for the
+    /// singleton kinds it's just recorded, never matched on.
+    cwd: String,
     pane: PaneId,
     visible: bool,
 }
@@ -496,6 +524,22 @@ impl PopupKind {
             Self::Picker => "agents",
             Self::Http => "http",
         }
+    }
+}
+
+/// Frame title for a popup. Agents append their directory's basename, so
+/// the per-project agents (`alt+a` in different directories) are told
+/// apart at a glance instead of all reading "ai".
+fn popup_title(popup: &Popup) -> String {
+    match popup.kind {
+        PopupKind::Agent => {
+            let dir = std::path::Path::new(&popup.cwd)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(popup.cwd.as_str());
+            format!("{} · {dir}", popup.kind.label())
+        }
+        PopupKind::Shell | PopupKind::Http | PopupKind::Picker => popup.kind.label().to_owned(),
     }
 }
 
@@ -633,12 +677,12 @@ struct SessionActor {
     /// navigation keys are handled here instead of being forwarded to the
     /// shell.
     scroll: Option<CopyMode>,
-    /// Floating popup panes, one slot per kind (shell, agent, picker).
-    /// At most one is visible at a time; hidden popups keep their process
-    /// and grid alive.
-    popups: HashMap<PopupKind, Popup>,
-    /// Popup to re-show once the transient picker closes.
-    popup_restore: Option<PopupKind>,
+    /// Floating popup panes: the shell/http/picker singletons plus one
+    /// agent per working directory. At most one is visible at a time;
+    /// hidden popups keep their process and grid alive.
+    popups: Vec<Popup>,
+    /// Pane of the popup to re-show once the transient picker closes.
+    popup_restore: Option<PaneId>,
     output_tx: broadcast::Sender<Vec<u8>>,
     msg_tx: mpsc::UnboundedSender<SessionMsg>,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
@@ -726,7 +770,7 @@ impl SessionActor {
                 }
             }
         }
-        for popup in self.popups.values() {
+        for popup in &self.popups {
             if let Some(pid) = self.panes.get(&popup.pane).and_then(|pane| pane.pid) {
                 if let Some(status) = crate::agents::pane_agent_status(pid) {
                     fresh.insert(popup.pane, status);
@@ -751,7 +795,7 @@ impl SessionActor {
             SessionMsg::PaneOutput(id, bytes) => {
                 if let Some(pane) = self.panes.get_mut(&id) {
                     let passthrough = pane.process(&bytes);
-                    let visible = match self.popups.values().find(|popup| popup.pane == id) {
+                    let visible = match self.popups.iter().find(|popup| popup.pane == id) {
                         Some(popup) => popup.visible,
                         None => layout::contains(&self.windows[self.active_window].root, id),
                     };
@@ -781,10 +825,7 @@ impl SessionActor {
                     self.copy_input(&bytes, plan);
                 } else {
                     // A visible popup grabs all input.
-                    let target = match self.visible_popup() {
-                        Some((_, popup)) => popup.pane,
-                        None => self.windows[self.active_window].active,
-                    };
+                    let target = self.active_target_pane();
                     if let Some(pane) = self.panes.get(&target) {
                         let _ = pane.input_tx.send(bytes);
                     }
@@ -813,17 +854,22 @@ impl SessionActor {
             SessionMsg::Capture { pane, reply } => {
                 let _ = reply.send(self.capture(pane));
             }
+            SessionMsg::CaptureAt {
+                window,
+                pane,
+                reply,
+            } => {
+                let _ = reply.send(self.capture_at(window, pane));
+            }
             SessionMsg::Panes { reply } => {
                 let mut panes = Vec::new();
-                // Popups are addressed as window 0, in a fixed order.
-                for (i, kind) in POPUP_ORDER.iter().enumerate() {
-                    if let Some(popup) = self.popups.get(kind) {
-                        panes.push((
-                            0,
-                            i as u32 + 1,
-                            self.panes.get(&popup.pane).and_then(|pane| pane.pid),
-                        ));
-                    }
+                // Popups are addressed as window 0, in a stable order.
+                for (i, popup) in self.ordered_popups().into_iter().enumerate() {
+                    panes.push((
+                        0,
+                        i as u32 + 1,
+                        self.panes.get(&popup.pane).and_then(|pane| pane.pid),
+                    ));
                 }
                 for (wi, window) in self.windows.iter().enumerate() {
                     for (pi, id) in layout::leaves(&window.root).iter().enumerate() {
@@ -886,8 +932,11 @@ impl SessionActor {
                 SessionCommand::ToggleAgentPopup => self.toggle_popup(PopupKind::Agent, plan),
                 SessionCommand::ToggleAgentPicker => self.toggle_popup(PopupKind::Picker, plan),
                 SessionCommand::ToggleHttpPopup => self.toggle_popup(PopupKind::Http, plan),
+                // Copy mode browses the popup's own pane, so its output can
+                // be scrolled and yanked without dismissing it first.
+                SessionCommand::ScrollbackEnter => self.enter_copy_mode(plan),
                 SessionCommand::ClosePane => {
-                    let pane = self.visible_popup().map(|(_, popup)| popup.pane);
+                    let pane = self.visible_popup().map(|popup| popup.pane);
                     if let Some(pane) = pane.and_then(|id| self.panes.get_mut(&id)) {
                         let _ = pane.killer.kill();
                     }
@@ -965,33 +1014,20 @@ impl SessionActor {
             }
             SessionCommand::ResizeGrow => self.resize_active_pane(layout::RESIZE_STEP, plan),
             SessionCommand::ResizeShrink => self.resize_active_pane(-layout::RESIZE_STEP, plan),
-            SessionCommand::ScrollbackEnter => {
-                if self.scroll.is_none() {
-                    let active = self.windows[self.active_window].active;
-                    let cursor = self
-                        .panes
-                        .get(&active)
-                        .map(|pane| pane.parser.screen().cursor_position())
-                        .unwrap_or((0, 0));
-                    self.scroll = Some(CopyMode {
-                        pane: active,
-                        cursor,
-                        anchor: None,
-                    });
-                    plan.panes.insert(active);
-                }
-            }
+            SessionCommand::ScrollbackEnter => self.enter_copy_mode(plan),
             SessionCommand::FocusDirection { direction } => self.focus_direction(direction, plan),
             SessionCommand::FocusPane { window, pane } => {
-                // Window 0 addresses the popups (see SessionMsg::Panes):
-                // show the agent popup if it exists, else any other.
+                // Window 0 addresses the popups (see SessionMsg::Panes) by
+                // 1-based slot; a bare toggle (pane 0) falls back to the
+                // highest-priority popup.
                 if window == 0 {
-                    let target = POPUP_ORDER
-                        .iter()
-                        .find(|kind| self.popups.contains_key(kind))
-                        .copied();
-                    if let Some(kind) = target {
-                        self.toggle_popup(kind, plan);
+                    let ordered = self.ordered_popups();
+                    let target = ordered
+                        .get((pane.saturating_sub(1)) as usize)
+                        .or_else(|| ordered.first())
+                        .map(|popup| popup.pane);
+                    if let Some(target) = target {
+                        self.toggle_popup_pane(target, plan);
                     }
                     return;
                 }
@@ -1038,16 +1074,68 @@ impl SessionActor {
     }
 
     /// The single visible popup, if any.
-    fn visible_popup(&self) -> Option<(PopupKind, &Popup)> {
-        self.popups
+    fn visible_popup(&self) -> Option<&Popup> {
+        self.popups.iter().find(|popup| popup.visible)
+    }
+
+    /// The pane in front right now — the visible popup's pane, or the
+    /// active window pane. Keystrokes and copy mode both target it, so a
+    /// popup can be scrolled without first dismissing it.
+    fn active_target_pane(&self) -> PaneId {
+        match self.visible_popup() {
+            Some(popup) => popup.pane,
+            None => self.windows[self.active_window].active,
+        }
+    }
+
+    /// Screen rectangle the copy-mode pane occupies: the popup content
+    /// area when browsing a visible popup, otherwise the pane's tile in
+    /// the window layout.
+    fn copy_pane_rect(&self, regions: &layout::Regions) -> Option<Rect> {
+        let copy = self.scroll.as_ref()?;
+        if let Some(popup) = self.visible_popup() {
+            if popup.pane == copy.pane {
+                return Some(self.popup_content_rect());
+            }
+        }
+        regions
+            .panes
             .iter()
-            .find(|(_, popup)| popup.visible)
-            .map(|(kind, popup)| (*kind, popup))
+            .find(|(pane, _)| *pane == copy.pane)
+            .map(|(_, rect)| *rect)
     }
 
     fn hide_visible_popup(&mut self) {
-        for popup in self.popups.values_mut() {
+        for popup in &mut self.popups {
             popup.visible = false;
+        }
+    }
+
+    /// Popups in a stable order — by kind priority (`POPUP_ORDER`), then
+    /// creation order within a kind. This is the 1-based numbering the
+    /// agent picker and `SessionMsg::Panes` address as window 0.
+    fn ordered_popups(&self) -> Vec<&Popup> {
+        let mut ordered = Vec::with_capacity(self.popups.len());
+        for kind in POPUP_ORDER {
+            ordered.extend(self.popups.iter().filter(|popup| popup.kind == kind));
+        }
+        ordered
+    }
+
+    /// Shows a specific popup (hiding any other), or hides it if it is
+    /// already the visible one. Used by the picker jumping to a popup.
+    fn toggle_popup_pane(&mut self, pane: PaneId, plan: &mut RenderPlan) {
+        plan.full = true;
+        let already_visible = self
+            .popups
+            .iter()
+            .any(|popup| popup.pane == pane && popup.visible);
+        self.hide_visible_popup();
+        self.popup_restore = None;
+        if !already_visible {
+            if let Some(popup) = self.popups.iter_mut().find(|popup| popup.pane == pane) {
+                popup.visible = true;
+            }
         }
     }
 
@@ -1057,21 +1145,30 @@ impl SessionActor {
     /// popup remembers it, so it comes back when the picker closes.
     fn toggle_popup(&mut self, kind: PopupKind, plan: &mut RenderPlan) {
         plan.full = true;
-        if let Some(popup) = self.popups.get_mut(&kind) {
-            if popup.visible {
-                popup.visible = false;
-                self.popup_restore = None;
-                return;
-            }
+        // Agents are addressed per directory — the working directory of
+        // the active window pane, i.e. the project you're looking at. The
+        // other kinds are singletons and ignore it.
+        let cwd = self.pane_cwd(self.windows[self.active_window].active);
+        let addresses = |popup: &Popup| {
+            popup.kind == kind && (kind != PopupKind::Agent || popup.cwd == cwd)
+        };
+
+        // Already showing the addressed popup? Hide it.
+        if let Some(popup) = self.popups.iter_mut().find(|p| addresses(p) && p.visible) {
+            popup.visible = false;
+            self.popup_restore = None;
+            return;
         }
-        let was_visible = self.visible_popup().map(|(other, _)| other);
+        let was_visible = self.visible_popup().map(|popup| popup.pane);
         self.hide_visible_popup();
         self.popup_restore = (kind == PopupKind::Picker).then_some(was_visible).flatten();
-        if let Some(popup) = self.popups.get_mut(&kind) {
+
+        // A hidden instance already exists? Bring it back.
+        if let Some(popup) = self.popups.iter_mut().find(|p| addresses(p)) {
             popup.visible = true;
             return;
         }
-        let cwd = self.pane_cwd(self.windows[self.active_window].active);
+        // Otherwise spawn a fresh one in the current directory.
         let rect = self.popup_content_rect();
         let program = match kind {
             PopupKind::Shell => None,
@@ -1081,15 +1178,12 @@ impl SessionActor {
             PopupKind::Http => Some(self_command("http --tui")),
         };
         match self.spawn_pane(rect, &cwd, program.as_deref(), kind == PopupKind::Agent) {
-            Ok(pane) => {
-                self.popups.insert(
-                    kind,
-                    Popup {
-                        pane,
-                        visible: true,
-                    },
-                );
-            }
+            Ok(pane) => self.popups.push(Popup {
+                kind,
+                cwd,
+                pane,
+                visible: true,
+            }),
             Err(err) => warn!(%err, "failed to open popup"),
         }
     }
@@ -1192,6 +1286,27 @@ impl SessionActor {
             self.relayout();
             plan.full = true;
         }
+    }
+
+    /// Enters copy mode on whatever pane is in front — the visible popup's
+    /// pane, or the active window pane — starting the cursor at that pane's
+    /// own cursor. A no-op when already scrolling.
+    fn enter_copy_mode(&mut self, plan: &mut RenderPlan) {
+        if self.scroll.is_some() {
+            return;
+        }
+        let target = self.active_target_pane();
+        let cursor = self
+            .panes
+            .get(&target)
+            .map(|pane| pane.parser.screen().cursor_position())
+            .unwrap_or((0, 0));
+        self.scroll = Some(CopyMode {
+            pane: target,
+            cursor,
+            anchor: None,
+        });
+        plan.panes.insert(target);
     }
 
     fn exit_copy_mode(&mut self, plan: &mut RenderPlan) {
@@ -1435,17 +1550,13 @@ impl SessionActor {
             return false;
         }
         // Popups live outside the window layout.
-        if let Some(kind) = self
-            .popups
-            .iter()
-            .find(|(_, popup)| popup.pane == id)
-            .map(|(kind, _)| *kind)
-        {
-            self.popups.remove(&kind);
+        if let Some(pos) = self.popups.iter().position(|popup| popup.pane == id) {
+            let kind = self.popups[pos].kind;
+            self.popups.remove(pos);
             // A closing picker restores the popup it covered.
             if kind == PopupKind::Picker {
                 if let Some(restore) = self.popup_restore.take() {
-                    if let Some(popup) = self.popups.get_mut(&restore) {
+                    if let Some(popup) = self.popups.iter_mut().find(|p| p.pane == restore) {
                         popup.visible = true;
                     }
                 }
@@ -1694,7 +1805,7 @@ impl SessionActor {
         for window in &self.windows {
             sized.extend(self.window_regions(window).panes);
         }
-        for popup in self.popups.values() {
+        for popup in &self.popups {
             sized.push((popup.pane, self.popup_content_rect()));
         }
         for (id, rect) in sized {
@@ -1743,9 +1854,12 @@ impl SessionActor {
             render::draw_border(&mut buf, border);
         }
         self.draw_statusline(&mut buf);
+        // The popup paints before the copy overlays so that, when copy mode
+        // is browsing the popup, its selection and badge land on top of the
+        // popup rather than being covered by it.
+        self.draw_popup(&mut buf);
         self.draw_copy_selection(&mut buf, &regions);
         self.draw_copy_badge(&mut buf, &regions);
-        self.draw_popup(&mut buf);
         self.place_active_cursor(&mut buf, &regions);
         buf
     }
@@ -1761,21 +1875,22 @@ impl SessionActor {
                 }
             }
         }
+        // Repaint the popup before the copy overlays so background updates
+        // that overlap it can never leave holes, and so a popup being
+        // browsed in copy mode keeps its selection and badge on top.
+        self.draw_popup(&mut buf);
         self.draw_copy_selection(&mut buf, &regions);
         self.draw_copy_badge(&mut buf, &regions);
-        // Always repaint the popup last so background updates that overlap
-        // it can never leave holes.
-        self.draw_popup(&mut buf);
         self.place_active_cursor(&mut buf, &regions);
         buf
     }
 
     /// Paints the visible popup — frame, content, cursor — over everything.
     fn draw_popup(&self, buf: &mut Vec<u8>) {
-        let Some((kind, popup)) = self.visible_popup() else {
+        let Some(popup) = self.visible_popup() else {
             return;
         };
-        render::draw_popup_frame(buf, self.popup_rect(), kind.label());
+        render::draw_popup_frame(buf, self.popup_rect(), &popup_title(popup));
         if let Some(pane) = self.panes.get(&popup.pane) {
             render::draw_pane(buf, pane.parser.screen(), self.popup_content_rect());
         }
@@ -1787,7 +1902,7 @@ impl SessionActor {
         }
         let row = self.size.1.saturating_sub(1);
         let window = &self.windows[self.active_window];
-        match self.theme {
+        match &self.theme {
             StatusTheme::Minimal => render::draw_status(
                 buf,
                 row,
@@ -1825,6 +1940,18 @@ impl SessionActor {
                     &self.window_tabs(),
                 )
             }
+            StatusTheme::Custom(custom) => status::draw_custom(
+                buf,
+                row,
+                self.size.0,
+                &status::BarInput {
+                    session: &self.shared.name,
+                    tabs: &self.window_tabs(),
+                    popup_agent: self.popup_agent_status(),
+                    location: self.active_location(),
+                },
+                custom,
+            ),
         }
     }
 
@@ -1844,7 +1971,7 @@ impl SessionActor {
     /// the bar can flag it even when the popup is dismissed.
     fn popup_agent_status(&self) -> Option<crate::agents::AgentStatus> {
         self.popups
-            .values()
+            .iter()
             .filter_map(|popup| self.panes.get(&popup.pane)?.pid)
             .filter_map(crate::agents::pane_agent_status)
             .max()
@@ -1884,7 +2011,7 @@ impl SessionActor {
     fn draw_copy_selection(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
         let Some(copy) = &self.scroll else { return };
         let Some(anchor) = copy.anchor else { return };
-        let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == copy.pane) else {
+        let Some(rect) = self.copy_pane_rect(regions) else {
             return;
         };
         if let Some(pane) = self.panes.get(&copy.pane) {
@@ -1892,7 +2019,7 @@ impl SessionActor {
             render::draw_selection(
                 buf,
                 pane.parser.screen(),
-                *rect,
+                rect,
                 start_row,
                 start_col,
                 end_row,
@@ -1903,11 +2030,11 @@ impl SessionActor {
 
     fn draw_copy_badge(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
         let Some(copy) = &self.scroll else { return };
-        if let Some((_, rect)) = regions.panes.iter().find(|(pane, _)| *pane == copy.pane) {
+        if let Some(rect) = self.copy_pane_rect(regions) {
             if let Some(pane) = self.panes.get(&copy.pane) {
                 render::draw_copy_badge(
                     buf,
-                    *rect,
+                    rect,
                     pane.parser.screen().scrollback(),
                     copy.anchor.is_some(),
                 );
@@ -1917,7 +2044,7 @@ impl SessionActor {
 
     fn place_active_cursor(&self, buf: &mut Vec<u8>, regions: &layout::Regions) {
         // A visible popup owns the cursor.
-        if let Some((_, popup)) = self.visible_popup() {
+        if let Some(popup) = self.visible_popup() {
             if let Some(pane) = self.panes.get(&popup.pane) {
                 render::place_cursor(buf, pane.parser.screen(), self.popup_content_rect());
             }
@@ -1958,6 +2085,35 @@ impl SessionActor {
         Ok(self
             .panes
             .get(id)
+            .map(|pane| pane.parser.screen().contents())
+            .unwrap_or_default())
+    }
+
+    /// Captures a pane addressed by (window, pane) — window 0 is the popups
+    /// (in `ordered_popups` order), any other is a 1-based window tab. Used
+    /// by the agent picker's preview, which must reach agents in background
+    /// windows and popups, not just the active window.
+    fn capture_at(&self, window: u32, pane: u32) -> Result<String, String> {
+        let id = if window == 0 {
+            let ordered = self.ordered_popups();
+            *ordered
+                .get(pane.saturating_sub(1) as usize)
+                .map(|popup| &popup.pane)
+                .ok_or_else(|| format!("popup {pane} does not exist"))?
+        } else {
+            let target = self
+                .windows
+                .get(window.saturating_sub(1) as usize)
+                .ok_or_else(|| format!("window {window} does not exist"))?;
+            let leaves = layout::leaves(&target.root);
+            *pane
+                .checked_sub(1)
+                .and_then(|idx| leaves.get(idx as usize))
+                .ok_or_else(|| format!("pane {pane} does not exist in window {window}"))?
+        };
+        Ok(self
+            .panes
+            .get(&id)
             .map(|pane| pane.parser.screen().contents())
             .unwrap_or_default())
     }

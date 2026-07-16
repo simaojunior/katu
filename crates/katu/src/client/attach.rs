@@ -20,6 +20,9 @@ struct KeyMap {
     prefix: u8,
     detach: KeyBinding,
     session_switcher: KeyBinding,
+    /// Like `session_switcher`, this opens a native client-drawn picker
+    /// rather than sending a command to the server.
+    agent_picker: KeyBinding,
     prefixed: HashMap<u8, SessionCommand>,
     /// Alt+key chords; terminals send them as ESC followed by the key.
     alt: HashMap<u8, SessionCommand>,
@@ -56,7 +59,6 @@ impl KeyMap {
             bind(&bindings.scrollback, Alt(b'y'), Cmd::ScrollbackEnter);
             bind(&bindings.popup, Alt(b'p'), Cmd::TogglePopup);
             bind(&bindings.agent_popup, Alt(b'a'), Cmd::ToggleAgentPopup);
-            bind(&bindings.agent_picker, Alt(b'u'), Cmd::ToggleAgentPicker);
             bind(&bindings.http_popup, Alt(b'r'), Cmd::ToggleHttpPopup);
             for (binding, fallback, direction) in [
                 (&bindings.pane_focus_left, b'h', Direction::Left),
@@ -80,6 +82,8 @@ impl KeyMap {
             detach: keys::parse_binding(&bindings.detach).unwrap_or(KeyBinding::Prefixed(b'd')),
             session_switcher: keys::parse_binding(&bindings.session_switcher)
                 .unwrap_or(KeyBinding::Alt(b's')),
+            agent_picker: keys::parse_binding(&bindings.agent_picker)
+                .unwrap_or(KeyBinding::Alt(b'u')),
             prefixed,
             alt,
         }
@@ -128,6 +132,7 @@ impl Drop for RawModeGuard {
 enum EndReason {
     Detach,
     Switch,
+    PickAgent,
 }
 
 /// Bridges the terminal to a session, and to further sessions if the user
@@ -163,7 +168,9 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
     loop {
         pump_output(&mut reader);
         let reason = end_reason.lock().expect("end reason lock poisoned").take();
-        match reason {
+        // Switch and the agent picker both resolve a session to (re)attach
+        // to; cancelling either lands back on the current one.
+        let target = match reason {
             None => {
                 println!("\n[katu] session '{current}' ended");
                 return Ok(());
@@ -174,30 +181,41 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
             }
             Some(EndReason::Switch) => {
                 let sessions = super::fetch_sessions();
-                let target =
-                    super::switcher::pick(&sessions, &current).unwrap_or_else(|| current.clone());
-                match reconnect(&target) {
-                    Ok(new_stream) => {
-                        let Ok(clone) = new_stream.try_clone() else {
-                            println!("\n[katu] failed to switch to '{target}'");
-                            return Ok(());
-                        };
-                        *writer.lock().expect("writer lock poisoned") = clone;
-                        reader = new_stream;
-                        current = target;
-                        if let Some(thread) = stdin_thread
-                            .lock()
-                            .expect("stdin thread lock poisoned")
-                            .as_ref()
-                        {
-                            thread.unpark();
-                        }
+                super::switcher::pick(&sessions, &current).unwrap_or_else(|| current.clone())
+            }
+            Some(EndReason::PickAgent) => {
+                let agents = super::fetch_agents();
+                match super::agent_picker::pick(&agents, super::capture_agent) {
+                    // Focus the pane server-side before attaching to its
+                    // session, so the agent is already in view on arrival.
+                    Some(pick) => {
+                        super::focus_pane(&pick.session, pick.window, pick.pane);
+                        pick.session
                     }
-                    Err(err) => {
-                        println!("\n[katu] couldn't switch to '{target}': {err:#}");
-                        return Ok(());
-                    }
+                    None => current.clone(),
                 }
+            }
+        };
+        match reconnect(&target) {
+            Ok(new_stream) => {
+                let Ok(clone) = new_stream.try_clone() else {
+                    println!("\n[katu] failed to attach to '{target}'");
+                    return Ok(());
+                };
+                *writer.lock().expect("writer lock poisoned") = clone;
+                reader = new_stream;
+                current = target;
+                if let Some(thread) = stdin_thread
+                    .lock()
+                    .expect("stdin thread lock poisoned")
+                    .as_ref()
+                {
+                    thread.unpark();
+                }
+            }
+            Err(err) => {
+                println!("\n[katu] couldn't attach to '{target}': {err:#}");
+                return Ok(());
             }
         }
     }
@@ -271,6 +289,7 @@ enum Action {
     Command(SessionCommand),
     Detach,
     SwitchSession,
+    PickAgent,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +363,8 @@ impl InputScanner {
                     command(&mut actions, &mut out, Action::Detach);
                 } else if keymap.session_switcher == KeyBinding::Prefixed(byte) {
                     command(&mut actions, &mut out, Action::SwitchSession);
+                } else if keymap.agent_picker == KeyBinding::Prefixed(byte) {
+                    command(&mut actions, &mut out, Action::PickAgent);
                 } else if let Some(cmd) = keymap.prefixed_command(byte) {
                     command(&mut actions, &mut out, Action::Command(cmd));
                 } else {
@@ -408,6 +429,11 @@ impl InputScanner {
                     i += 2;
                     continue;
                 }
+                if keymap.agent_picker == KeyBinding::Alt(next) {
+                    command(&mut actions, &mut out, Action::PickAgent);
+                    i += 2;
+                    continue;
+                }
                 if let Some(cmd) = keymap.alt_command(next) {
                     command(&mut actions, &mut out, Action::Command(cmd));
                     i += 2;
@@ -468,6 +494,12 @@ fn forward_stdin(
                 }
                 Action::SwitchSession => {
                     *end_reason.lock().expect("end reason lock poisoned") = Some(EndReason::Switch);
+                    shutdown_writer(writer);
+                    switching = true;
+                }
+                Action::PickAgent => {
+                    *end_reason.lock().expect("end reason lock poisoned") =
+                        Some(EndReason::PickAgent);
                     shutdown_writer(writer);
                     switching = true;
                 }
@@ -541,10 +573,10 @@ mod tests {
             keymap.alt_command(b'a'),
             Some(SessionCommand::ToggleAgentPopup)
         );
-        assert_eq!(
-            keymap.alt_command(b'u'),
-            Some(SessionCommand::ToggleAgentPicker)
-        );
+        // alt+u opens the native agent picker client-side (like alt+s), so
+        // it is a binding rather than a server command.
+        assert_eq!(keymap.alt_command(b'u'), None);
+        assert_eq!(keymap.agent_picker, KeyBinding::Alt(b'u'));
         assert_eq!(
             keymap.alt_command(b'r'),
             Some(SessionCommand::ToggleHttpPopup)

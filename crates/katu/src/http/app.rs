@@ -6,6 +6,8 @@
 
 use std::time::Instant;
 
+use crate::palette::URUCUM;
+
 use super::editor::Editor;
 use super::exec::ExecError;
 use super::model::{HistoryEntry, RequestSpec, ResponseData};
@@ -105,6 +107,10 @@ pub struct App {
     pub env_names: Vec<String>,
     /// Active environment name; empty means none.
     pub active_env: String,
+    /// The color a focused field is painted in — the active theme's
+    /// accent. Defaults to Katu's Urucum; the runtime overrides it from
+    /// the resolved theme on startup.
+    pub accent: (u8, u8, u8),
     pub quit: bool,
 }
 
@@ -124,6 +130,7 @@ impl App {
             collection: Vec::new(),
             env_names: Vec::new(),
             active_env: String::new(),
+            accent: URUCUM,
             quit: false,
         }
     }

@@ -202,6 +202,14 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             let response = capture_session(&state, &name, pane).await;
             respond(&mut writer, &response).await
         }
+        Request::CapturePane {
+            name,
+            window,
+            pane,
+        } => {
+            let response = capture_pane_at(&state, &name, window, pane).await;
+            respond(&mut writer, &response).await
+        }
         Request::Reload => {
             let response = reload_config(&state);
             respond(&mut writer, &response).await
@@ -348,7 +356,7 @@ fn reload_config(state: &Arc<State>) -> Response {
         }
     };
     let status_bar = new_config.ui.status_bar;
-    let theme = status::StatusTheme::from_name(&new_config.ui.theme);
+    let theme = status::StatusTheme::resolve(&new_config.ui.theme, &new_config.themes);
     let ai_command = new_config.ai.command.clone();
     let notify = new_config.ai.notify;
     *state.config.write().expect("config lock poisoned") = new_config;
@@ -359,7 +367,7 @@ fn reload_config(state: &Arc<State>) -> Response {
         sessions.values().cloned().collect()
     };
     for handle in &handles {
-        handle.reload(status_bar, theme, ai_command.clone(), notify);
+        handle.reload(status_bar, theme.clone(), ai_command.clone(), notify);
     }
     info!(sessions = handles.len(), "config reloaded");
     Response::Ok {
@@ -394,7 +402,7 @@ async fn resurrect_sessions(state: &Arc<State>, cols: u16, rows: u16) -> Respons
             rows,
             &config.ai_context_dir(),
             config.ui.status_bar,
-            status::StatusTheme::from_name(&config.ui.theme),
+            status::StatusTheme::resolve(&config.ui.theme, &config.themes),
             config.ai.command.clone(),
             config.ai.notify,
             &config.ai.resume_flag,
@@ -442,7 +450,7 @@ fn create_session(
         rows,
         &config.ai_context_dir(),
         config.ui.status_bar,
-        status::StatusTheme::from_name(&config.ui.theme),
+        status::StatusTheme::resolve(&config.ui.theme, &config.themes),
         config.ai.command,
         agent,
         config.ai.notify,
@@ -503,6 +511,18 @@ async fn capture_session(state: &Arc<State>, name: &str, pane: u32) -> Response 
         };
     };
     match handle.capture(pane).await {
+        Ok(content) => Response::Capture { content },
+        Err(message) => Response::Error { message },
+    }
+}
+
+async fn capture_pane_at(state: &Arc<State>, name: &str, window: u32, pane: u32) -> Response {
+    let Some(handle) = lookup(state, name) else {
+        return Response::Error {
+            message: format!("no session named '{name}'"),
+        };
+    };
+    match handle.capture_at(window, pane).await {
         Ok(content) => Response::Capture { content },
         Err(message) => Response::Error { message },
     }

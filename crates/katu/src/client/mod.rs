@@ -1,6 +1,7 @@
 //! The stateless client: connects to the server socket, sends one request,
 //! and either prints the response or bridges the terminal to a session.
 
+mod agent_picker;
 mod attach;
 mod onboarding;
 mod switcher;
@@ -442,6 +443,99 @@ fn attach_flow(request: Request, onboard: bool) -> Result<()> {
 /// Full session info for the switcher popup; empty (not an error) when
 /// the server isn't running, so the picker still offers "create a new
 /// one."
+/// Discovers every AI agent running inside a katu session, mapped to the
+/// pane hosting it, sorted most-urgent-first. Returns empty on any miss
+/// (no AI binary, no server, nothing running) so the picker just shows an
+/// empty list rather than erroring.
+fn fetch_agents() -> Vec<agent_picker::AgentEntry> {
+    let config = Config::load().unwrap_or_default();
+    let ai_binary = config
+        .ai
+        .command
+        .split_whitespace()
+        .next()
+        .unwrap_or("claude")
+        .to_string();
+    if !crate::agents::binary_exists(&ai_binary) {
+        return Vec::new();
+    }
+    let discovered = crate::agents::discover(&ai_binary);
+    if discovered.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+        return Vec::new();
+    };
+    if send_request(&mut stream, &Request::Panes).is_err() {
+        return Vec::new();
+    }
+    let panes = match read_response(&mut stream) {
+        Ok(Response::Panes { panes }) => panes,
+        _ => return Vec::new(),
+    };
+    let by_pid: std::collections::HashMap<u32, &katu_core::protocol::PaneRef> = panes
+        .iter()
+        .filter_map(|pane| pane.pid.map(|pid| (pid, pane)))
+        .collect();
+    // An agent lives in the pane whose shell is among its ancestors.
+    let mut entries: Vec<agent_picker::AgentEntry> = discovered
+        .into_iter()
+        .filter_map(|agent| {
+            crate::agents::ancestors(agent.pid)
+                .iter()
+                .find_map(|pid| by_pid.get(pid).copied())
+                .map(|pane| agent_picker::AgentEntry {
+                    session: pane.session.clone(),
+                    window: pane.window,
+                    pane: pane.pane,
+                    status: agent.status(),
+                    name: agent.name,
+                    cwd: agent.cwd,
+                    started_at_ms: agent.started_at_ms,
+                })
+        })
+        .collect();
+    // Most urgent first: waiting, then busy, then idle.
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.status));
+    entries
+}
+
+/// Captures the visible output of the agent's pane, for the picker's
+/// preview. Returns empty on any failure so the preview just shows blank.
+fn capture_agent(entry: &agent_picker::AgentEntry) -> String {
+    let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+        return String::new();
+    };
+    let request = Request::CapturePane {
+        name: entry.session.clone(),
+        window: entry.window,
+        pane: entry.pane,
+    };
+    if send_request(&mut stream, &request).is_err() {
+        return String::new();
+    }
+    match read_response(&mut stream) {
+        Ok(Response::Capture { content }) => content,
+        _ => String::new(),
+    }
+}
+
+/// Focuses a pane server-side (`FocusPane`), for the agent picker to jump
+/// to a chosen agent before the client (re)attaches to its session.
+fn focus_pane(session: &str, window: u32, pane: u32) {
+    let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+        return;
+    };
+    let _ = send_request(
+        &mut stream,
+        &Request::Command {
+            name: session.to_string(),
+            command: SessionCommand::FocusPane { window, pane },
+        },
+    );
+    let _ = read_response(&mut stream);
+}
+
 fn fetch_sessions() -> Vec<SessionInfo> {
     let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
         return Vec::new();

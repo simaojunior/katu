@@ -6,6 +6,7 @@ pub mod keys;
 pub mod paths;
 pub mod protocol;
 pub mod session;
+pub mod theme;
 pub mod timefmt;
 
 /// Environment variable exposing the current session name inside a session.

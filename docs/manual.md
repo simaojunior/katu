@@ -69,8 +69,12 @@ receives all input.
 - `alt` `p` summons a **scratch shell** popup.
 - `alt` `a` (or `katu ai`) summons the **AI popup** running
   `[ai] command`.
-- `alt` `u` opens the **agent picker** (`katu agents --pick` with fzf)
-  in a popup; choosing an agent jumps to its pane and closes the popup.
+- `alt` `u` opens the **agent picker**: a native, client-drawn popup (the
+  same style as the session switcher, no external tools) listing every
+  agent across all sessions, with a **live preview** of the highlighted
+  agent's output below the list. Type to filter by name, session, or
+  directory; Enter jumps to the chosen agent's pane. (`katu agents --pick`
+  from a shell still uses `fzf`.)
 - `alt` `r` (or `katu http`) summons the **HTTP request tool** (see
   [HTTP requests](#http-requests)).
 - Pressing the same toggle again **hides** the popup — its process keeps
@@ -194,7 +198,7 @@ Two kinds of bindings exist:
 | `alt` `y` | Enter copy mode (browse history, select, yank) | `scrollback` |
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
-| `alt` `u` | Open the agent picker popup | `agent_picker` |
+| `alt` `u` | Open the native agent picker | `agent_picker` |
 | `alt` `r` | Toggle the HTTP request tool popup | `http_popup` |
 | `alt` `s` | Open the session switcher | `session_switcher` |
 | `prefix` `d` | Detach; the session keeps running | `detach` |
@@ -368,6 +372,63 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   theme's actual look, not a missing feature. Needs truecolor only, no
   Nerd Font.
 - `minimal` — a plain reverse-video bar that works on any terminal.
+
+To define your own, name it under `[themes.<name>]` and select it with
+`theme = "<name>"`. The built-in names above are reserved, so a
+`[themes.katu]` is ignored and the built-in wins; an unknown `theme`
+value falls back to `katu`.
+
+### [themes.<name>]
+
+A custom theme sets a small semantic palette as `#rrggbb` colors. Every
+field is optional and inherits Katu's value when omitted, so a one-line
+theme that only recolors the accent is valid. The colors drive both the
+status bar and the `katu http` popup (whose focus is painted in `accent`).
+
+```toml
+[ui]
+theme = "solarized"
+
+[themes.solarized]
+accent     = "#268bd2"   # active window, session block, http focus
+foreground = "#839496"   # primary text
+background = "#002b36"    # bar background
+muted      = "#586e75"    # inactive tabs, separators, supporting text
+attention  = "#b58900"    # date block and the "agent waiting" marker
+# Optional per-state agent markers; each defaults to the role it echoes
+# (waiting -> attention, busy -> accent, idle -> muted):
+agent_waiting = "#b58900"
+agent_busy    = "#dc322f"
+agent_idle    = "#586e75"
+
+[themes.nord]
+accent = "#88c0d0"        # everything else inherited from katu
+```
+
+A malformed color (anything but `#rrggbb`) is a config error: the file is
+rejected and the previously running configuration is kept, the same as
+any other bad edit.
+
+### [themes.<name>.statusline]
+
+A custom theme may also compose its status bar from segments instead of
+using the default tab-bar layout. List the segments for each side, and
+toggle separators and Nerd Font icons:
+
+```toml
+[themes.solarized.statusline]
+left       = ["identity", "tabs"]   # session:window.pane, then window tabs
+right      = ["clock", "battery", "session"]
+separators = true                    # the ▕ between tabs
+icons      = false                   # drop every Nerd Font glyph (font-free)
+```
+
+Segments: `session` (name block), `tabs` (numbered window tabs with cwd,
+process icon, and agent marker), `clock` (date and time), `battery`,
+`host` (hostname), `username`, and `identity` (`session:window.pane`).
+Any omitted field keeps its default, and omitting the whole block leaves
+the theme on the default tab bar. With `icons = false` the bar needs no
+Nerd Font. The built-in themes' layouts are fixed and unaffected.
 
 ### [ui] status_bar
 

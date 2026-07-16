@@ -46,6 +46,8 @@ pub fn run() -> Result<()> {
         }
     };
     let timeout = Duration::from_secs(config.http.timeout_secs);
+    // Focus is painted in the active theme's accent.
+    app.accent = crate::palette::accent(&config.ui.theme, &config.themes);
     let store = Store::open(&std::env::current_dir().unwrap_or_default());
     app.active_env = store
         .active_env()
@@ -216,7 +218,7 @@ fn record_history(
     let _ = store.append_history(&entry, limit);
 }
 
-/// Hands the request body to `$VISUAL`/`$EDITOR` (fallback `vi`) via a
+/// Hands the request body to `$VISUAL`/`$EDITOR` (fallback `nvim`) via a
 /// mode-600 temp file under `~/.katu/http/` — bodies can carry secrets,
 /// so no world-readable `/tmp`. The TUI suspends around the child and
 /// keeps running on any failure, reporting it in the notice line.
@@ -227,11 +229,13 @@ fn edit_body(app: &mut App) -> Result<()> {
     std::fs::write(&path, app.request.body.as_deref().unwrap_or(""))?;
     katu_core::paths::restrict_to_owner(&path)?;
 
+    // Neovim is katu's default; $VISUAL/$EDITOR still win when set, the
+    // way every other terminal tool resolves an editor.
     let command_line = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".to_owned());
+        .unwrap_or_else(|_| "nvim".to_owned());
     let mut words = command_line.split_whitespace();
-    let program = words.next().unwrap_or("vi");
+    let program = words.next().unwrap_or("nvim");
     let args: Vec<&str> = words.collect();
 
     suspend_terminal()?;

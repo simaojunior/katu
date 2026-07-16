@@ -4,6 +4,7 @@
 //! editable block, `response` the viewer; this module owns the frame
 //! skeleton and the shared drawing helpers.
 
+mod footer;
 mod overlay;
 mod request;
 mod response;
@@ -32,7 +33,10 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
     let width = cols as usize;
     let budget = rows as usize - 2;
 
-    let mut request_rows = vec![request::request_line(app, width)];
+    let mut request_rows = vec![
+        request::method_row(app, width),
+        request::url_row(app, width),
+    ];
     for index in 0..app.request.headers.len() {
         request_rows.push(request::header_row(app, index, width));
     }
@@ -62,7 +66,7 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
         frame.push_str(&boxed_row("", width));
     }
     frame.push_str(&frame_bottom(
-        " s send · i edit · a hdr · b body · c coll · h hist · e env · S save · q quit ",
+        &format!(" {} ", footer::hint(app)),
         width,
     ));
     if let Mode::Overlay(state) = &app.mode {
@@ -72,13 +76,11 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
     frame.into_bytes()
 }
 
-/// Paints `text` in `color`, reverse-video when it holds the focus.
-pub(super) fn focusable(text: &str, color: String, focused: bool) -> String {
-    if focused {
-        format!("{color}{REVERSE}{text}{RESET}")
-    } else {
-        format!("{color}{text}{RESET}")
-    }
+/// Paints `text` in `base`, or in the theme `accent` when it holds the
+/// focus — a single differently-colored value is what marks focus now.
+pub(super) fn focusable(text: &str, base: String, focused: bool, accent: (u8, u8, u8)) -> String {
+    let color = if focused { fg(accent) } else { base };
+    format!("{color}{text}{RESET}")
 }
 
 /// Live editor content with a reverse-video cursor cell.
@@ -239,11 +241,28 @@ mod tests {
     }
 
     #[test]
-    fn focused_method_renders_reverse_video() {
+    fn focused_field_takes_the_accent_color() {
         let mut app = App::new();
         app.focus = Focus::Method;
         let text = rendered(&app);
-        assert!(text.contains(&format!("{}{REVERSE}GET", fg(OCRE))));
+        assert!(
+            text.contains(&format!("{}GET", fg(app.accent))),
+            "focused method should take the accent: {text}"
+        );
+    }
+
+    #[test]
+    fn an_empty_focused_url_still_shows_focus() {
+        let app = App::new();
+        assert_eq!(app.focus, Focus::Url);
+        assert!(app.request.url.is_empty());
+        let text = rendered(&app);
+        // The placeholder is painted in the accent, not the dim grey it
+        // would fall back to when unfocused.
+        assert!(
+            text.contains(&format!("{}type a url", fg(app.accent))),
+            "empty focused url must be visible: {text}"
+        );
     }
 
     #[test]
