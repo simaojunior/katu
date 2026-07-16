@@ -46,6 +46,8 @@ pub fn run() -> Result<()> {
         }
     };
     let timeout = Duration::from_secs(config.http.timeout_secs);
+    // Focus is painted in the active theme's accent.
+    app.accent = crate::palette::accent(&config.ui.theme, &config.themes);
     let store = Store::open(&std::env::current_dir().unwrap_or_default());
     app.active_env = store
         .active_env()
