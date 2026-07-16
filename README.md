@@ -133,6 +133,12 @@ Four themes ship with Katu:
 - `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux statusline: `session:window.pane` and username in flat color blocks on the left, window tabs in the middle (the active tab gets a two-tone cream/yellow block), hostname on the right. No icons, no separators — plain truecolor only, no font requirements.
 - `minimal` — a plain reverse-video bar that works on any terminal.
 
+<div align="center">
+
+<img src="assets/screenshot-themes.png" alt="The four status-line themes compared: katu, shugyo, craftzdog, and minimal, each showing the same two windows" width="820">
+
+</div>
+
 By default the bar appears only when you have more than one window (`status_bar = "auto"`).
 
 ### Copy mode
