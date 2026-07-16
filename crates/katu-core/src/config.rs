@@ -1,8 +1,11 @@
 //! Declarative TOML configuration loaded from `~/.config/katu/katu.toml`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::theme::ThemeConfig;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -11,6 +14,11 @@ pub struct Config {
     pub ai: AiConfig,
     pub http: HttpConfig,
     pub bindings: Bindings,
+    /// User-defined themes, keyed by the name `[ui] theme` selects. Empty
+    /// by default; built-in theme names are resolved before this map is
+    /// ever consulted, so they can't be shadowed here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub themes: BTreeMap<String, ThemeConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +331,49 @@ mod tests {
         assert_eq!(config.ui.status_bar, StatusBar::Auto);
         assert_eq!(config.bindings, Bindings::default());
         assert_eq!(config.http, HttpConfig::default());
+    }
+
+    #[test]
+    fn parses_named_custom_themes() {
+        use crate::theme::{Color, Segment};
+        let raw = r##"
+            [ui]
+            theme = "solarized"
+
+            [themes.solarized]
+            accent = "#268bd2"
+            foreground = "#839496"
+
+            [themes.solarized.statusline]
+            left = ["identity", "tabs"]
+            right = ["host"]
+            icons = false
+
+            [themes.nord]
+            accent = "#88c0d0"
+        "##;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.ui.theme, "solarized");
+
+        let solarized = &config.themes["solarized"];
+        assert_eq!(solarized.accent, Some(Color::new(0x26, 0x8b, 0xd2)));
+        assert_eq!(solarized.foreground, Some(Color::new(0x83, 0x94, 0x96)));
+        assert_eq!(solarized.background, None);
+        let statusline = solarized.statusline.as_ref().unwrap();
+        assert_eq!(statusline.left, vec![Segment::Identity, Segment::Tabs]);
+        assert_eq!(statusline.right, vec![Segment::Host]);
+        assert!(!statusline.icons);
+        assert!(statusline.separators, "unset switch keeps its default");
+
+        // A second theme with only an accent inherits everything else.
+        assert_eq!(config.themes["nord"].accent, Some(Color::new(0x88, 0xc0, 0xd0)));
+        assert_eq!(config.themes["nord"].foreground, None);
+    }
+
+    #[test]
+    fn rejects_a_malformed_theme_color() {
+        let raw = "[themes.broken]\naccent = \"not-a-color\"\n";
+        assert!(toml::from_str::<Config>(raw).is_err());
     }
 
     #[test]
