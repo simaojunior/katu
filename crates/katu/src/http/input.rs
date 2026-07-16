@@ -89,7 +89,8 @@ fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
                 editor: Editor::over(app.request.name.as_deref().unwrap_or_default()),
             };
         }
-        KeyCode::Char('i') | KeyCode::Enter => return begin_edit(app),
+        KeyCode::Char('i') => return edit_text(app),
+        KeyCode::Enter => return begin_edit(app),
         KeyCode::Char('a') => add_header(app),
         KeyCode::Char('d') => delete_header(app),
         KeyCode::Char('b') => return Some(Effect::EditBody),
@@ -117,6 +118,18 @@ fn edit_key(app: &mut App, key: KeyEvent, target: EditTarget, mut editor: Editor
         }
     }
     None
+}
+
+/// `i` is the universal "edit text" key: it edits the focused text field
+/// (url or a header), or — on a field that holds no editable text
+/// (method, body, response) — jumps to the url and edits that. It never
+/// cycles the method; cycling stays on Enter and the arrow/space keys.
+fn edit_text(app: &mut App) -> Option<Effect> {
+    match app.focus {
+        Focus::Url | Focus::Header(_) => {}
+        Focus::Method | Focus::Body | Focus::Response => app.focus = Focus::Url,
+    }
+    begin_edit(app)
 }
 
 fn begin_edit(app: &mut App) -> Option<Effect> {
@@ -280,6 +293,46 @@ mod tests {
         type_text(&mut app, "http://localhost:8000");
         handle_key(&mut app, key(KeyCode::Enter));
         assert_eq!(app.request.url, "http://localhost:8000");
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn i_on_the_method_edits_the_url_instead_of_cycling() {
+        let mut app = App::new();
+        app.focus = Focus::Method;
+        handle_key(&mut app, key(KeyCode::Char('i')));
+        assert_eq!(app.request.method, Method::Get, "i must not cycle the verb");
+        assert_eq!(app.focus, Focus::Url, "i jumps focus to the url");
+        assert!(matches!(
+            app.mode,
+            Mode::Edit {
+                target: EditTarget::Url,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn i_on_a_header_edits_that_header() {
+        let mut app = App::new();
+        app.request.headers = vec![("a".into(), "1".into())];
+        app.focus = Focus::Header(0);
+        handle_key(&mut app, key(KeyCode::Char('i')));
+        assert!(matches!(
+            app.mode,
+            Mode::Edit {
+                target: EditTarget::Header(0),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn enter_on_the_method_still_cycles_the_verb() {
+        let mut app = App::new();
+        app.focus = Focus::Method;
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.request.method, Method::Post);
         assert_eq!(app.mode, Mode::Normal);
     }
 
