@@ -69,8 +69,11 @@ receives all input.
 - `alt` `p` summons a **scratch shell** popup.
 - `alt` `a` (or `katu ai`) summons the **AI popup** running
   `[ai] command`.
-- `alt` `u` opens the **agent picker** (`katu agents --pick` with fzf)
-  in a popup; choosing an agent jumps to its pane and closes the popup.
+- `alt` `u` opens the **agent picker**: a native, client-drawn popup (the
+  same style as the session switcher, no external tools) listing every
+  agent across all sessions. Type to filter by name, session, or
+  directory; Enter jumps to the chosen agent's pane. (`katu agents --pick`
+  from a shell still uses `fzf`.)
 - `alt` `r` (or `katu http`) summons the **HTTP request tool** (see
   [HTTP requests](#http-requests)).
 - Pressing the same toggle again **hides** the popup — its process keeps
@@ -194,7 +197,7 @@ Two kinds of bindings exist:
 | `alt` `y` | Enter copy mode (browse history, select, yank) | `scrollback` |
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
-| `alt` `u` | Open the agent picker popup | `agent_picker` |
+| `alt` `u` | Open the native agent picker | `agent_picker` |
 | `alt` `r` | Toggle the HTTP request tool popup | `http_popup` |
 | `alt` `s` | Open the session switcher | `session_switcher` |
 | `prefix` `d` | Detach; the session keeps running | `detach` |
