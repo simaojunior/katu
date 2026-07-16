@@ -12,6 +12,12 @@ A minimalist terminal multiplexer with first-class AI context.
 
 Katu replaces cryptic multiplexer flags with semantic verbs: `start`, `join`, `list`, `stop`. Sessions survive disconnects. Each session exposes its own AI context file through `KATU_AI_CONTEXT`, so your AI assistant switches context when you switch sessions — without Katu ever talking to an AI API itself.
 
+<div align="center">
+
+<img src="assets/screenshot-panes.png" alt="Two katu windows with a vertical and horizontal split, and the katu status bar showing window tabs, clock, battery, and session name" width="820">
+
+</div>
+
 > **Status:** early development. Sessions, attach/detach, pane splits, windows, capture, AI context injection, AI agent management, session persistence (`katu resurrect`), and copy mode work. See [PRD.md](PRD.md) for the product vision and [docs/manual.md](docs/manual.md) for the complete command, keybinding, and configuration reference.
 
 ## Why "Katu"
@@ -101,6 +107,12 @@ body in `$EDITOR`, and send. Status, timing, size, and a pretty-printed
 JSON body (server field order preserved) come back in a scrollable viewer
 that treats a 500 as a result to inspect, not an error.
 
+<div align="center">
+
+<img src="assets/screenshot-http.png" alt="The katu HTTP request tool popup with labelled method, url, and body fields and a keybinding footer" width="820">
+
+</div>
+
 `{{base_url}}`-style variables resolve at send time against switchable
 environments (`e`), defined globally in `~/.katu/http/environments.toml`
 or per project in a committable `.katu/http.toml`. The UI and every file
@@ -126,6 +138,12 @@ By default the bar appears only when you have more than one window (`status_bar 
 ### Copy mode
 
 `alt` `y` opens copy mode: a cursor over the pane's history (1000 lines) that you can move, select from, and yank to your system clipboard — no mouse required. The `[copy n]` badge shows the scrollback offset; it becomes `[copy n selecting]` once you've marked a selection.
+
+<div align="center">
+
+<img src="assets/screenshot-copy-mode.png" alt="Copy mode with a multi-line selection highlighted and the [copy 0 selecting] badge in the top-right corner" width="820">
+
+</div>
 
 | Keys | Action |
 | --- | --- |
