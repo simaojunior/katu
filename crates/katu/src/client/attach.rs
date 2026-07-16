@@ -185,7 +185,7 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
             }
             Some(EndReason::PickAgent) => {
                 let agents = super::fetch_agents();
-                match super::agent_picker::pick(&agents) {
+                match super::agent_picker::pick(&agents, super::capture_agent) {
                     // Focus the pane server-side before attaching to its
                     // session, so the agent is already in view on arrival.
                     Some(pick) => {

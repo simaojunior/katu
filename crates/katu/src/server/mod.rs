@@ -202,6 +202,14 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             let response = capture_session(&state, &name, pane).await;
             respond(&mut writer, &response).await
         }
+        Request::CapturePane {
+            name,
+            window,
+            pane,
+        } => {
+            let response = capture_pane_at(&state, &name, window, pane).await;
+            respond(&mut writer, &response).await
+        }
         Request::Reload => {
             let response = reload_config(&state);
             respond(&mut writer, &response).await
@@ -503,6 +511,18 @@ async fn capture_session(state: &Arc<State>, name: &str, pane: u32) -> Response 
         };
     };
     match handle.capture(pane).await {
+        Ok(content) => Response::Capture { content },
+        Err(message) => Response::Error { message },
+    }
+}
+
+async fn capture_pane_at(state: &Arc<State>, name: &str, window: u32, pane: u32) -> Response {
+    let Some(handle) = lookup(state, name) else {
+        return Response::Error {
+            message: format!("no session named '{name}'"),
+        };
+    };
+    match handle.capture_at(window, pane).await {
         Ok(content) => Response::Capture { content },
         Err(message) => Response::Error { message },
     }

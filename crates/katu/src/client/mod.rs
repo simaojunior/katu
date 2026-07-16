@@ -500,6 +500,26 @@ fn fetch_agents() -> Vec<agent_picker::AgentEntry> {
     entries
 }
 
+/// Captures the visible output of the agent's pane, for the picker's
+/// preview. Returns empty on any failure so the preview just shows blank.
+fn capture_agent(entry: &agent_picker::AgentEntry) -> String {
+    let Ok(mut stream) = UnixStream::connect(paths::socket_path()) else {
+        return String::new();
+    };
+    let request = Request::CapturePane {
+        name: entry.session.clone(),
+        window: entry.window,
+        pane: entry.pane,
+    };
+    if send_request(&mut stream, &request).is_err() {
+        return String::new();
+    }
+    match read_response(&mut stream) {
+        Ok(Response::Capture { content }) => content,
+        _ => String::new(),
+    }
+}
+
 /// Focuses a pane server-side (`FocusPane`), for the agent picker to jump
 /// to a chosen agent before the client (re)attaches to its session.
 fn focus_pane(session: &str, window: u32, pane: u32) {

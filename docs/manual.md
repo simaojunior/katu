@@ -71,7 +71,8 @@ receives all input.
   `[ai] command`.
 - `alt` `u` opens the **agent picker**: a native, client-drawn popup (the
   same style as the session switcher, no external tools) listing every
-  agent across all sessions. Type to filter by name, session, or
+  agent across all sessions, with a **live preview** of the highlighted
+  agent's output below the list. Type to filter by name, session, or
   directory; Enter jumps to the chosen agent's pane. (`katu agents --pick`
   from a shell still uses `fzf`.)
 - `alt` `r` (or `katu http`) summons the **HTTP request tool** (see

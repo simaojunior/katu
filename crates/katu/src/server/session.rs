@@ -103,6 +103,12 @@ pub enum SessionMsg {
         pane: u32,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    /// Capture a pane addressed by (window, pane); window 0 is the popups.
+    CaptureAt {
+        window: u32,
+        pane: u32,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
     /// Every pane as (window, pane, shell pid), both indices 1-based.
     Panes {
         reply: oneshot::Sender<Vec<(u32, u32, Option<u32>)>>,
@@ -182,6 +188,21 @@ impl SessionHandle {
         let (reply, rx) = oneshot::channel();
         self.msg_tx
             .send(SessionMsg::Capture { pane, reply })
+            .map_err(|_| "session has already ended".to_string())?;
+        rx.await
+            .map_err(|_| "session has already ended".to_string())?
+    }
+
+    /// Captures a pane by (window, pane) address (window 0 = popups), for
+    /// the agent picker's preview.
+    pub async fn capture_at(&self, window: u32, pane: u32) -> Result<String, String> {
+        let (reply, rx) = oneshot::channel();
+        self.msg_tx
+            .send(SessionMsg::CaptureAt {
+                window,
+                pane,
+                reply,
+            })
             .map_err(|_| "session has already ended".to_string())?;
         rx.await
             .map_err(|_| "session has already ended".to_string())?
@@ -832,6 +853,13 @@ impl SessionActor {
             }
             SessionMsg::Capture { pane, reply } => {
                 let _ = reply.send(self.capture(pane));
+            }
+            SessionMsg::CaptureAt {
+                window,
+                pane,
+                reply,
+            } => {
+                let _ = reply.send(self.capture_at(window, pane));
             }
             SessionMsg::Panes { reply } => {
                 let mut panes = Vec::new();
@@ -2057,6 +2085,35 @@ impl SessionActor {
         Ok(self
             .panes
             .get(id)
+            .map(|pane| pane.parser.screen().contents())
+            .unwrap_or_default())
+    }
+
+    /// Captures a pane addressed by (window, pane) — window 0 is the popups
+    /// (in `ordered_popups` order), any other is a 1-based window tab. Used
+    /// by the agent picker's preview, which must reach agents in background
+    /// windows and popups, not just the active window.
+    fn capture_at(&self, window: u32, pane: u32) -> Result<String, String> {
+        let id = if window == 0 {
+            let ordered = self.ordered_popups();
+            *ordered
+                .get(pane.saturating_sub(1) as usize)
+                .map(|popup| &popup.pane)
+                .ok_or_else(|| format!("popup {pane} does not exist"))?
+        } else {
+            let target = self
+                .windows
+                .get(window.saturating_sub(1) as usize)
+                .ok_or_else(|| format!("window {window} does not exist"))?;
+            let leaves = layout::leaves(&target.root);
+            *pane
+                .checked_sub(1)
+                .and_then(|idx| leaves.get(idx as usize))
+                .ok_or_else(|| format!("pane {pane} does not exist in window {window}"))?
+        };
+        Ok(self
+            .panes
+            .get(&id)
             .map(|pane| pane.parser.screen().contents())
             .unwrap_or_default())
     }

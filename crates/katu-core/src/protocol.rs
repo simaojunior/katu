@@ -47,6 +47,15 @@ pub enum Request {
         name: String,
         pane: u32,
     },
+    /// Return the visible contents of a pane addressed by (window, pane) —
+    /// the same numbering as [`Response::Panes`], where window 0 is the
+    /// session's floating popups. Lets the agent picker preview an agent's
+    /// output regardless of which window (or popup) hosts it.
+    CapturePane {
+        name: String,
+        window: u32,
+        pane: u32,
+    },
     /// Run a workspace command (split, new window, …) in a session.
     Command {
         name: String,

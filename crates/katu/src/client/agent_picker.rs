@@ -15,7 +15,10 @@ use katu_core::timefmt;
 
 use crate::agents::AgentStatus;
 
-const MAX_VISIBLE_ROWS: usize = 12;
+/// Agent rows shown above the preview.
+const MAX_VISIBLE_ROWS: usize = 8;
+/// Lines of the highlighted agent's output shown in the preview.
+const PREVIEW_ROWS: usize = 12;
 
 /// One running agent, mapped to the pane hosting it.
 pub struct AgentEntry {
@@ -36,19 +39,30 @@ pub struct AgentTarget {
     pub pane: u32,
 }
 
-/// Runs the picker; `None` means cancelled. Raw mode must already be
-/// enabled by the caller (it is, for the whole attached client lifetime).
-pub fn pick(agents: &[AgentEntry]) -> Option<AgentTarget> {
+/// Runs the picker; `None` means cancelled. `capture` yields the visible
+/// output of an agent's pane for the preview, fetched only when the
+/// highlighted agent changes. Raw mode must already be enabled by the
+/// caller (it is, for the whole attached client lifetime).
+pub fn pick(agents: &[AgentEntry], capture: impl Fn(&AgentEntry) -> String) -> Option<AgentTarget> {
     let mut query = String::new();
     let mut selected = 0usize;
     let mut stdout = std::io::stdout();
+    let mut preview = String::new();
+    let mut preview_for: Option<usize> = None;
 
     loop {
         let rows = rows_for(agents, &query);
         if selected >= rows.len() {
             selected = rows.len().saturating_sub(1);
         }
-        draw(&mut stdout, agents, &rows, selected, &query);
+        // Re-capture only when the highlighted agent actually changes, so
+        // typing and moving don't hammer the server.
+        let current = rows.get(selected).copied();
+        if current != preview_for {
+            preview = current.map(|index| capture(&agents[index])).unwrap_or_default();
+            preview_for = current;
+        }
+        draw(&mut stdout, agents, &rows, selected, &query, &preview);
 
         let Ok(event) = event::read() else {
             return None;
@@ -115,20 +129,24 @@ fn draw(
     rows: &[usize],
     selected: usize,
     query: &str,
+    preview: &str,
 ) {
     let (term_cols, term_rows) = crossterm::terminal::size().unwrap_or((80, 24));
-    let width = term_cols.clamp(40, 88);
-    let rows_shown = rows.len().clamp(1, MAX_VISIBLE_ROWS) as u16;
-    let height = rows_shown + 4; // top border, blank, query line, bottom border
+    let width = term_cols.clamp(50, 100);
+    let inner = (width - 2) as usize;
+    let list_shown = rows.len().clamp(1, MAX_VISIBLE_ROWS) as u16;
+    let preview = preview_lines(preview, PREVIEW_ROWS, inner);
+    let preview_shown = preview.len().max(1) as u16;
+    // top, list, divider, preview, query, bottom
+    let height = list_shown + preview_shown + 4;
     let x = term_cols.saturating_sub(width) / 2;
     let y = term_rows.saturating_sub(height) / 2;
-    let inner = (width - 2) as usize;
 
-    let mut buf = Vec::with_capacity(2048);
+    let mut buf = Vec::with_capacity(4096);
     buf.extend_from_slice(b"\x1b[?25l\x1b[0m");
 
     frame_top(&mut buf, x, y, width, "jump to agent");
-    for row in 0..rows_shown as usize {
+    for row in 0..list_shown as usize {
         move_to(&mut buf, y + 1 + row as u16, x);
         let text = match rows.get(row) {
             Some(&index) => agent_line(&agents[index], inner),
@@ -142,22 +160,37 @@ fn draw(
         buf.extend_from_slice(b"\x1b[0m");
     }
 
-    move_to(&mut buf, y + rows_shown + 1, x);
-    buf.extend_from_slice(format!("│{:inner$}│", "").as_bytes());
-    move_to(&mut buf, y + rows_shown + 2, x);
+    frame_divider(&mut buf, x, y + 1 + list_shown, width, "preview");
+    for row in 0..preview_shown as usize {
+        move_to(&mut buf, y + 2 + list_shown + row as u16, x);
+        let text = preview.get(row).cloned().unwrap_or_else(|| fit("", inner));
+        // Dim the preview so it reads as context, not a selectable row.
+        buf.extend_from_slice(format!("│\x1b[2m{text}\x1b[0m│").as_bytes());
+    }
+
+    let query_y = y + 2 + list_shown + preview_shown;
+    move_to(&mut buf, query_y, x);
     let prompt = format!("> {query}");
     buf.extend_from_slice(format!("│{prompt:<inner$}│").as_bytes());
     frame_bottom(&mut buf, x, y + height - 1, width);
 
-    move_to(
-        &mut buf,
-        y + rows_shown + 2,
-        x + 3 + query.chars().count() as u16,
-    );
+    move_to(&mut buf, query_y, x + 3 + query.chars().count() as u16);
     buf.extend_from_slice(b"\x1b[?25h");
 
     let _ = stdout.write_all(&buf);
     let _ = stdout.flush();
+}
+
+/// The tail of a captured screen: its last `max_rows` non-blank-trailing
+/// lines, each padded/truncated to `width`, so the preview hugs the most
+/// recent output.
+fn preview_lines(content: &str, max_rows: usize, width: usize) -> Vec<String> {
+    let mut lines: Vec<&str> = content.lines().collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let start = lines.len().saturating_sub(max_rows);
+    lines[start..].iter().map(|line| fit(line, width)).collect()
 }
 
 /// `● name  status  session:window.pane  dir`, the marker colored by how
@@ -242,6 +275,15 @@ fn frame_bottom(buf: &mut Vec<u8>, x: u16, y: u16, width: u16) {
     buf.extend_from_slice(b"\x1b[0m");
 }
 
+/// A labelled divider between the agent list and the preview.
+fn frame_divider(buf: &mut Vec<u8>, x: u16, y: u16, width: u16, label: &str) {
+    move_to(buf, y, x);
+    let inner = (width - 2) as usize;
+    let label = format!(" {label} ");
+    let dashes = inner.saturating_sub(label.chars().count() + 1);
+    buf.extend_from_slice(format!("├─{label}{}┤", "─".repeat(dashes)).as_bytes());
+}
+
 fn move_to(buf: &mut Vec<u8>, row: u16, col: u16) {
     buf.extend_from_slice(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
 }
@@ -292,5 +334,21 @@ mod tests {
         a.window = 0;
         let line = agent_line(&a, 60);
         assert!(line.contains("backend:popup"), "{line:?}");
+    }
+
+    #[test]
+    fn preview_shows_the_tail_trimming_blank_lines() {
+        let content = "line one\nline two\nlast\n\n\n";
+        let lines = preview_lines(content, 2, 20);
+        assert_eq!(lines.len(), 2, "capped to max_rows: {lines:?}");
+        assert!(lines[0].starts_with("line two"), "{lines:?}");
+        assert!(lines[1].starts_with("last"), "trailing blanks trimmed: {lines:?}");
+        assert_eq!(lines[0].chars().count(), 20, "padded to width");
+    }
+
+    #[test]
+    fn preview_of_empty_output_is_empty() {
+        assert!(preview_lines("", 10, 20).is_empty());
+        assert!(preview_lines("\n\n  \n", 10, 20).is_empty());
     }
 }
