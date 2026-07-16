@@ -359,7 +359,7 @@ fn reload_config(state: &Arc<State>) -> Response {
         sessions.values().cloned().collect()
     };
     for handle in &handles {
-        handle.reload(status_bar, theme, ai_command.clone(), notify);
+        handle.reload(status_bar, theme.clone(), ai_command.clone(), notify);
     }
     info!(sessions = handles.len(), "config reloaded");
     Response::Ok {

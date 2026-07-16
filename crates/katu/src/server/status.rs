@@ -18,22 +18,30 @@
 
 use std::collections::BTreeMap;
 
-use katu_core::theme::ThemeConfig;
+use katu_core::theme::{Segment as LayoutSegment, StatuslineConfig, ThemeConfig};
 
 use super::render;
 
 /// Which status line to draw. Built-in names resolve to their variant;
-/// a `[themes.<name>]` becomes `Custom` carrying its resolved colors; an
-/// unknown name falls back to the default `katu` theme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// a `[themes.<name>]` becomes `Custom` carrying its resolved colors and
+/// composed layout; an unknown name falls back to the default `katu`
+/// theme.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusTheme {
     Katu,
     Shugyo,
     Craftzdog,
     Minimal,
-    /// A user-defined theme, rendered on the tab-bar layout with these
-    /// colors. (Composable layout lands in a later phase.)
-    Custom(BarPalette),
+    Custom(CustomTheme),
+}
+
+/// A resolved user theme: its colors plus the statusline layout to paint
+/// them on (the tab bar by default). Not `Copy` — the layout owns two
+/// segment lists — so `StatusTheme` is cloned rather than copied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomTheme {
+    palette: BarPalette,
+    statusline: StatuslineConfig,
 }
 
 impl StatusTheme {
@@ -47,7 +55,10 @@ impl StatusTheme {
             "shugyo" => Self::Shugyo,
             "katu" => Self::Katu,
             custom => match themes.get(custom) {
-                Some(theme) => Self::Custom(custom_bar_palette(theme)),
+                Some(theme) => Self::Custom(CustomTheme {
+                    palette: custom_bar_palette(theme),
+                    statusline: theme.statusline.clone().unwrap_or_default(),
+                }),
                 None => Self::Katu,
             },
         }
@@ -425,18 +436,144 @@ pub fn draw_shugyo(
     draw_tab_bar(buf, row, cols, session, tabs, popup_agent, &SHUGYO_PALETTE);
 }
 
-/// Draws a user-defined theme on the shared tab-bar layout with its own
-/// resolved colors. See [`draw_tab_bar`] for the layout.
-pub fn draw_custom(
-    buf: &mut Vec<u8>,
-    row: u16,
-    cols: u16,
-    session: &str,
-    tabs: &[WindowTab],
+/// The live session state a status bar reads, gathered by the caller so
+/// the composable renderer takes one input rather than a long argument
+/// list.
+pub struct BarInput<'a> {
+    pub session: &'a str,
+    pub tabs: &'a [WindowTab],
+    pub popup_agent: Option<crate::agents::AgentStatus>,
+    /// 1-based (window, pane) of the focused pane, for the identity segment.
+    pub location: (u32, u32),
+}
+
+/// Draws a user-defined theme: its own colors on the layout its
+/// `[statusline]` block composes (segments left/right, separators, icons),
+/// defaulting to the tab bar. Each segment reuses the same building blocks
+/// as [`draw_tab_bar`] and [`draw_craftzdog`].
+pub fn draw_custom(buf: &mut Vec<u8>, row: u16, cols: u16, input: &BarInput, theme: &CustomTheme) {
+    let ctx = SegmentCtx {
+        palette: &theme.palette,
+        session: input.session,
+        tabs: input.tabs,
+        popup_agent: input.popup_agent,
+        location: input.location,
+        icons: theme.statusline.icons,
+        separators: theme.statusline.separators,
+    };
+    let mut left = Vec::new();
+    for segment in &theme.statusline.left {
+        append_segment(&mut left, *segment, &ctx);
+    }
+    let mut right = Vec::new();
+    for segment in &theme.statusline.right {
+        append_segment(&mut right, *segment, &ctx);
+    }
+    compose(buf, row, cols, theme.palette.base_bg, &left, &right);
+}
+
+/// Everything the composable segments read from, gathered once per draw.
+struct SegmentCtx<'a> {
+    palette: &'a BarPalette,
+    session: &'a str,
+    tabs: &'a [WindowTab],
     popup_agent: Option<crate::agents::AgentStatus>,
-    palette: &BarPalette,
-) {
-    draw_tab_bar(buf, row, cols, session, tabs, popup_agent, palette);
+    location: (u32, u32),
+    icons: bool,
+    separators: bool,
+}
+
+/// Appends one configured segment's render pieces to `out`, honoring the
+/// `icons` and `separators` switches. Nerd Font glyphs (process, agent,
+/// calendar/clock, battery, session) appear only when `icons` is on, so a
+/// custom theme can be made font-free.
+fn append_segment(out: &mut Vec<Segment>, segment: LayoutSegment, ctx: &SegmentCtx) {
+    let palette = ctx.palette;
+    let agent_color = |agent: crate::agents::AgentStatus| match agent {
+        crate::agents::AgentStatus::Waiting => palette.waiting,
+        crate::agents::AgentStatus::Busy => palette.busy,
+        crate::agents::AgentStatus::Idle => palette.idle,
+    };
+    match segment {
+        LayoutSegment::Tabs => {
+            for (i, tab) in ctx.tabs.iter().enumerate() {
+                let text_color = if tab.active {
+                    palette.active_text
+                } else {
+                    palette.inactive_text
+                };
+                out.push(Segment::new(text_color, false, format!("  {}", i + 1)));
+                if ctx.icons {
+                    let icon = process_icon(&tab.process);
+                    out.push(Segment::new(icon.fg, icon.bold, format!(" {}", icon.text)));
+                }
+                out.push(Segment::new(text_color, tab.active, format!(" {}", tab.cwd)));
+                if tab.active && tab.zoomed {
+                    out.push(Segment::new(palette.zoom_badge, true, " Z"));
+                }
+                if ctx.icons {
+                    if let Some(agent) = tab.agent {
+                        out.push(Segment::new(agent_color(agent), true, " \u{f06a9} "));
+                    }
+                }
+                if ctx.separators {
+                    out.push(Segment::new(palette.separator, false, " ▕"));
+                }
+            }
+        }
+        LayoutSegment::Clock => {
+            let (hour, clock) = local_time();
+            if ctx.icons {
+                out.push(Segment::new(palette.date, true, format!(" {CALENDAR}  {clock}")));
+                out.push(Segment::new(
+                    palette.clock_icon,
+                    false,
+                    format!(" {}  ", TIME_ICONS[hour]),
+                ));
+            } else {
+                out.push(Segment::new(palette.date, true, format!(" {clock} ")));
+            }
+        }
+        LayoutSegment::Battery => {
+            if let Some((capacity, charging)) = battery() {
+                if ctx.icons {
+                    out.push(Segment::new(
+                        palette.battery,
+                        false,
+                        format!("{} ", battery_icon(capacity, charging)),
+                    ));
+                }
+                out.push(Segment::new(palette.battery, true, format!("{capacity}% ")));
+            }
+        }
+        LayoutSegment::Session => {
+            if ctx.icons {
+                if let Some(agent) = ctx.popup_agent {
+                    out.push(Segment::new(agent_color(agent), true, " \u{f06a9} "));
+                }
+            }
+            let glyph = if ctx.icons { "  󰍹  " } else { " " };
+            out.push(Segment::new(
+                palette.session_fg,
+                true,
+                format!("{glyph}{} ", ctx.session),
+            ));
+        }
+        LayoutSegment::Host => {
+            out.push(Segment::new(palette.active_text, true, format!(" {} ", hostname())));
+        }
+        LayoutSegment::Username => {
+            out.push(Segment::new(palette.active_text, true, format!(" {} ", username())));
+        }
+        LayoutSegment::Identity => {
+            let (win, pane) = ctx.location;
+            out.push(Segment::new(
+                palette.session_fg,
+                true,
+                format!(" {}:{win}.{pane} ", ctx.session),
+            ));
+        }
+    }
 }
 
 /// Draws a pixel-faithful clone of the user's tmux statusline: identity
@@ -648,23 +785,85 @@ mod tests {
         assert!(out.contains('▕'), "{out:?}");
     }
 
+    fn custom(theme: &ThemeConfig) -> CustomTheme {
+        CustomTheme {
+            palette: custom_bar_palette(theme),
+            statusline: theme.statusline.clone().unwrap_or_default(),
+        }
+    }
+
     #[test]
     fn custom_theme_paints_its_own_accent_and_background() {
         use katu_core::theme::{Color, ThemeConfig};
-        let theme = ThemeConfig {
+        let theme = custom(&ThemeConfig {
             accent: Some(Color::new(0x26, 0x8b, 0xd2)),
             background: Some(Color::new(0x00, 0x2b, 0x36)),
             ..Default::default()
-        };
-        let StatusTheme::Custom(palette) = StatusTheme::Custom(custom_bar_palette(&theme)) else {
-            unreachable!()
-        };
+        });
         let mut buf = Vec::new();
         let tabs = [tab("nvim", "katu", true)];
-        draw_custom(&mut buf, 29, 120, "backend-api", &tabs, None, &palette);
+        let input = BarInput {
+            session: "backend-api",
+            tabs: &tabs,
+            popup_agent: None,
+            location: (1, 1),
+        };
+        draw_custom(&mut buf, 29, 120, &input, &theme);
         let out = String::from_utf8_lossy(&buf);
         assert!(out.contains("38;2;38;139;210"), "custom accent fg: {out:?}");
         assert!(out.contains("48;2;0;43;54"), "custom background: {out:?}");
+    }
+
+    #[test]
+    fn custom_statusline_composes_only_the_configured_segments() {
+        use katu_core::theme::{Segment, StatuslineConfig, ThemeConfig};
+        let mut theme = custom(&ThemeConfig::default());
+        theme.statusline = StatuslineConfig {
+            left: vec![Segment::Session],
+            right: vec![Segment::Host],
+            separators: false,
+            icons: true,
+        };
+        let mut buf = Vec::new();
+        let tabs = [tab("nvim", "katu", true)];
+        let input = BarInput {
+            session: "backend-api",
+            tabs: &tabs,
+            popup_agent: None,
+            location: (1, 1),
+        };
+        draw_custom(&mut buf, 29, 120, &input, &theme);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains("backend-api"), "session segment: {out:?}");
+        // No tabs segment was configured, so no process icon is drawn.
+        assert!(!out.contains('\u{e6ae}'), "tabs omitted: {out:?}");
+        assert!(!out.contains('▕'), "separators off: {out:?}");
+    }
+
+    #[test]
+    fn custom_statusline_without_icons_drops_nerd_font_glyphs() {
+        use katu_core::theme::{Segment, StatuslineConfig, ThemeConfig};
+        let mut theme = custom(&ThemeConfig::default());
+        theme.statusline = StatuslineConfig {
+            left: vec![Segment::Tabs],
+            right: vec![Segment::Session],
+            separators: true,
+            icons: false,
+        };
+        let mut buf = Vec::new();
+        let tabs = [tab("nvim", "katu", true)];
+        let input = BarInput {
+            session: "s",
+            tabs: &tabs,
+            popup_agent: None,
+            location: (1, 1),
+        };
+        draw_custom(&mut buf, 29, 120, &input, &theme);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(!out.contains('\u{e6ae}'), "process icon dropped: {out:?}");
+        assert!(!out.contains('\u{f06a9}'), "agent glyph dropped: {out:?}");
+        // The tab still renders its number and directory, just no glyphs.
+        assert!(out.contains("katu"), "tab cwd present: {out:?}");
     }
 
     #[test]

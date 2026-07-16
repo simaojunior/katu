@@ -1874,7 +1874,7 @@ impl SessionActor {
         }
         let row = self.size.1.saturating_sub(1);
         let window = &self.windows[self.active_window];
-        match self.theme {
+        match &self.theme {
             StatusTheme::Minimal => render::draw_status(
                 buf,
                 row,
@@ -1912,14 +1912,17 @@ impl SessionActor {
                     &self.window_tabs(),
                 )
             }
-            StatusTheme::Custom(palette) => status::draw_custom(
+            StatusTheme::Custom(custom) => status::draw_custom(
                 buf,
                 row,
                 self.size.0,
-                &self.shared.name,
-                &self.window_tabs(),
-                self.popup_agent_status(),
-                &palette,
+                &status::BarInput {
+                    session: &self.shared.name,
+                    tabs: &self.window_tabs(),
+                    popup_agent: self.popup_agent_status(),
+                    location: self.active_location(),
+                },
+                custom,
             ),
         }
     }
