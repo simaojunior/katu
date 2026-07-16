@@ -16,28 +16,40 @@
 //! Nerd Font. The `minimal` theme remains a dependency-free reverse-video
 //! bar for terminals without either.
 
+use std::collections::BTreeMap;
+
+use katu_core::theme::ThemeConfig;
+
 use super::render;
 
-/// Which status line to draw. Any unknown config value falls back to the
-/// default `katu` theme.
+/// Which status line to draw. Built-in names resolve to their variant;
+/// a `[themes.<name>]` becomes `Custom` carrying its resolved colors; an
+/// unknown name falls back to the default `katu` theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusTheme {
     Katu,
     Shugyo,
     Craftzdog,
     Minimal,
+    /// A user-defined theme, rendered on the tab-bar layout with these
+    /// colors. (Composable layout lands in a later phase.)
+    Custom(BarPalette),
 }
 
 impl StatusTheme {
-    pub fn from_name(name: &str) -> Self {
-        if name.eq_ignore_ascii_case("minimal") {
-            Self::Minimal
-        } else if name.eq_ignore_ascii_case("craftzdog") {
-            Self::Craftzdog
-        } else if name.eq_ignore_ascii_case("shugyo") {
-            Self::Shugyo
-        } else {
-            Self::Katu
+    /// Resolves the configured theme name against the user's themes.
+    /// Built-in names are reserved and matched first, so a same-named
+    /// `[themes.<name>]` can't shadow a built-in.
+    pub fn resolve(name: &str, themes: &BTreeMap<String, ThemeConfig>) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "minimal" => Self::Minimal,
+            "craftzdog" => Self::Craftzdog,
+            "shugyo" => Self::Shugyo,
+            "katu" => Self::Katu,
+            custom => match themes.get(custom) {
+                Some(theme) => Self::Custom(custom_bar_palette(theme)),
+                None => Self::Katu,
+            },
         }
     }
 }
@@ -239,7 +251,8 @@ fn local_time() -> (usize, String) {
 /// Colors for [`draw_tab_bar`]: the layout `katu` and `shugyo` share,
 /// recolored per theme. `waiting`/`busy`/`idle` are the AI agent marker
 /// colors, shown both per-window and for a hidden popup's agent.
-struct BarPalette {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarPalette {
     base_bg: (u8, u8, u8),
     active_text: (u8, u8, u8),
     inactive_text: (u8, u8, u8),
@@ -268,6 +281,37 @@ const KATU_PALETTE: BarPalette = BarPalette {
     battery: katu_palette::MATA,
     session_fg: katu_palette::URUCUM,
 };
+
+/// Builds a tab-bar palette for a custom theme: its semantic colors laid
+/// over the Katu tab bar's structure, with Katu's own value for any color
+/// the theme leaves unset. Mirrors [`KATU_PALETTE`]'s assignment — accent
+/// on the active session and zoom badge, attention on the date and the
+/// waiting agent, muted on everything meant to recede.
+fn custom_bar_palette(theme: &ThemeConfig) -> BarPalette {
+    let rgb = |color: Option<katu_core::theme::Color>, fallback| {
+        color.map(|color| color.to_rgb()).unwrap_or(fallback)
+    };
+    let accent = rgb(theme.accent, katu_palette::URUCUM);
+    let foreground = rgb(theme.foreground, katu_palette::PALHA);
+    let background = rgb(theme.background, katu_palette::JENIPAPO);
+    let muted = rgb(theme.muted, katu_palette::MATA);
+    let attention = rgb(theme.attention, katu_palette::OCRE);
+    BarPalette {
+        base_bg: background,
+        active_text: foreground,
+        inactive_text: muted,
+        zoom_badge: accent,
+        separator: muted,
+        // Agent-state colors default to the semantic roles they echo.
+        waiting: rgb(theme.agent_waiting, attention),
+        busy: rgb(theme.agent_busy, accent),
+        idle: rgb(theme.agent_idle, muted),
+        date: attention,
+        clock_icon: muted,
+        battery: muted,
+        session_fg: accent,
+    }
+}
 
 const SHUGYO_PALETTE: BarPalette = BarPalette {
     base_bg: carbon::MANTLE,
@@ -379,6 +423,20 @@ pub fn draw_shugyo(
     popup_agent: Option<crate::agents::AgentStatus>,
 ) {
     draw_tab_bar(buf, row, cols, session, tabs, popup_agent, &SHUGYO_PALETTE);
+}
+
+/// Draws a user-defined theme on the shared tab-bar layout with its own
+/// resolved colors. See [`draw_tab_bar`] for the layout.
+pub fn draw_custom(
+    buf: &mut Vec<u8>,
+    row: u16,
+    cols: u16,
+    session: &str,
+    tabs: &[WindowTab],
+    popup_agent: Option<crate::agents::AgentStatus>,
+    palette: &BarPalette,
+) {
+    draw_tab_bar(buf, row, cols, session, tabs, popup_agent, palette);
 }
 
 /// Draws a pixel-faithful clone of the user's tmux statusline: identity
@@ -588,6 +646,53 @@ mod tests {
         assert!(out.contains("38;2;200;90;60"), "urucum session fg: {out:?}");
         assert!(out.contains("48;2;26;28;25"), "jenipapo bg: {out:?}");
         assert!(out.contains('▕'), "{out:?}");
+    }
+
+    #[test]
+    fn custom_theme_paints_its_own_accent_and_background() {
+        use katu_core::theme::{Color, ThemeConfig};
+        let theme = ThemeConfig {
+            accent: Some(Color::new(0x26, 0x8b, 0xd2)),
+            background: Some(Color::new(0x00, 0x2b, 0x36)),
+            ..Default::default()
+        };
+        let StatusTheme::Custom(palette) = StatusTheme::Custom(custom_bar_palette(&theme)) else {
+            unreachable!()
+        };
+        let mut buf = Vec::new();
+        let tabs = [tab("nvim", "katu", true)];
+        draw_custom(&mut buf, 29, 120, "backend-api", &tabs, None, &palette);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(out.contains("38;2;38;139;210"), "custom accent fg: {out:?}");
+        assert!(out.contains("48;2;0;43;54"), "custom background: {out:?}");
+    }
+
+    #[test]
+    fn resolve_reserves_built_ins_and_maps_custom_names() {
+        use katu_core::theme::{Color, ThemeConfig};
+        let mut themes = BTreeMap::new();
+        // A theme named after a built-in must not shadow it.
+        themes.insert(
+            "katu".to_owned(),
+            ThemeConfig {
+                accent: Some(Color::new(1, 2, 3)),
+                ..Default::default()
+            },
+        );
+        themes.insert(
+            "solarized".to_owned(),
+            ThemeConfig {
+                accent: Some(Color::new(0x26, 0x8b, 0xd2)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(StatusTheme::resolve("katu", &themes), StatusTheme::Katu);
+        assert_eq!(StatusTheme::resolve("shugyo", &themes), StatusTheme::Shugyo);
+        assert_eq!(StatusTheme::resolve("missing", &themes), StatusTheme::Katu);
+        assert!(matches!(
+            StatusTheme::resolve("solarized", &themes),
+            StatusTheme::Custom(_)
+        ));
     }
 
     #[test]

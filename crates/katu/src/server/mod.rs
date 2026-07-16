@@ -348,7 +348,7 @@ fn reload_config(state: &Arc<State>) -> Response {
         }
     };
     let status_bar = new_config.ui.status_bar;
-    let theme = status::StatusTheme::from_name(&new_config.ui.theme);
+    let theme = status::StatusTheme::resolve(&new_config.ui.theme, &new_config.themes);
     let ai_command = new_config.ai.command.clone();
     let notify = new_config.ai.notify;
     *state.config.write().expect("config lock poisoned") = new_config;
@@ -394,7 +394,7 @@ async fn resurrect_sessions(state: &Arc<State>, cols: u16, rows: u16) -> Respons
             rows,
             &config.ai_context_dir(),
             config.ui.status_bar,
-            status::StatusTheme::from_name(&config.ui.theme),
+            status::StatusTheme::resolve(&config.ui.theme, &config.themes),
             config.ai.command.clone(),
             config.ai.notify,
             &config.ai.resume_flag,
@@ -442,7 +442,7 @@ fn create_session(
         rows,
         &config.ai_context_dir(),
         config.ui.status_bar,
-        status::StatusTheme::from_name(&config.ui.theme),
+        status::StatusTheme::resolve(&config.ui.theme, &config.themes),
         config.ai.command,
         agent,
         config.ai.notify,

@@ -1825,6 +1825,15 @@ impl SessionActor {
                     &self.window_tabs(),
                 )
             }
+            StatusTheme::Custom(palette) => status::draw_custom(
+                buf,
+                row,
+                self.size.0,
+                &self.shared.name,
+                &self.window_tabs(),
+                self.popup_agent_status(),
+                &palette,
+            ),
         }
     }
 
