@@ -5,23 +5,23 @@
 use crate::palette::{fg, MATA, OCRE, PALHA, URUCUM};
 
 use super::super::app::{App, Focus, Mode, ResponseView};
-use super::{boxed_row, fit, fit_ansi, RESET, REVERSE};
+use super::{boxed_row, fit, fit_ansi, RESET};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// `├─ response ─…─┤`, with the label reversed while the pane has focus.
+/// `├─ response ─…─┤`, the label taking the accent while the pane holds
+/// focus (the same focus cue the request fields use).
 pub(super) fn separator(app: &App, width: usize) -> String {
     let label = " response ";
-    let marker = if app.focus == Focus::Response {
-        REVERSE
+    let label_color = if app.focus == Focus::Response {
+        fg(app.accent)
     } else {
-        ""
+        fg(PALHA)
     };
     let dashes = width.saturating_sub(label.chars().count() + 3);
     format!(
-        "{}├─{}{marker}{label}{RESET}{}{}┤{RESET}\r\n",
+        "{}├─{label_color}{label}{RESET}{}{}┤{RESET}\r\n",
         fg(MATA),
-        fg(PALHA),
         fg(MATA),
         "─".repeat(dashes),
     )
