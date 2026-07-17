@@ -52,6 +52,8 @@
           cargo-watch
           cargo-nextest
           lefthook
+          nodejs_24
+          bun
         ];
 
         # Wire up the git hooks (branch guards + CI mirror) for anyone who
