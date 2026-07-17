@@ -1,0 +1,45 @@
+# Local guard rails, managed by lefthook (https://lefthook.dev).
+#
+# These hooks run on your machine only and are a convenience — they can be
+# skipped with `--no-verify` and do nothing for other clones or CI. The
+# authoritative protection is the GitHub ruleset in
+# `scripts/enable-branch-protection.sh`, which becomes available once the
+# repo is public (branch protection isn't offered on free private repos).
+#
+# Installed automatically when you enter the Nix devshell; or run
+# `lefthook install` once by hand.
+
+pre-commit:
+  commands:
+    # Keep direct work off main — start a feature branch instead.
+    protect-main:
+      run: |
+        branch="$(git rev-parse --abbrev-ref HEAD)"
+        if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+          printf '\n  \033[1;31m\xe2\x9c\x8b Direct commits to %s are blocked.\033[0m\n' "$branch"
+          printf '     Start a feature branch:  \033[1mgit switch -c feat/<name>\033[0m\n\n'
+          exit 1
+        fi
+
+pre-push:
+  # Run in order so the cheap branch check fails fast before any cargo work.
+  parallel: false
+  commands:
+    protect-main:
+      priority: 1
+      run: |
+        branch="$(git rev-parse --abbrev-ref HEAD)"
+        if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+          printf '\n  \033[1;31m\xe2\x9c\x8b Direct pushes from %s are blocked. Open a PR.\033[0m\n\n' "$branch"
+          exit 1
+        fi
+    # Don't push code that fails to lint or test. (`cargo fmt --all --check`
+    # is intentionally omitted for now: the devshell's rustfmt disagrees with
+    # the committed formatting — re-add it once the toolchain is pinned so the
+    # local check matches CI exactly.)
+    clippy:
+      priority: 2
+      run: cargo clippy --workspace --all-targets -- -D warnings
+    test:
+      priority: 3
+      run: cargo test --workspace
