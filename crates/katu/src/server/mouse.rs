@@ -18,11 +18,14 @@ pub enum ScrollDirection {
 /// Wheel-event bytes to feed a pane's PTY, or `None` when the pane isn't
 /// tracking the mouse — so a plain shell never receives stray input.
 pub fn wheel_input(
-    _mode: MouseProtocolMode,
+    mode: MouseProtocolMode,
     encoding: MouseProtocolEncoding,
     direction: ScrollDirection,
     notches: u8,
 ) -> Option<Vec<u8>> {
+    if mode == MouseProtocolMode::None {
+        return None;
+    }
     let button = match direction {
         ScrollDirection::Up => 64,
         ScrollDirection::Down => 65,
@@ -52,5 +55,16 @@ mod tests {
             1,
         );
         assert_eq!(bytes, Some(b"\x1b[<64;1;1M".to_vec()));
+    }
+
+    #[test]
+    fn no_wheel_when_pane_isnt_tracking_the_mouse() {
+        let bytes = wheel_input(
+            MouseProtocolMode::None,
+            MouseProtocolEncoding::Sgr,
+            ScrollDirection::Up,
+            1,
+        );
+        assert_eq!(bytes, None);
     }
 }
