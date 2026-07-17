@@ -51,7 +51,14 @@
           rust-toolchain
           cargo-watch
           cargo-nextest
+          lefthook
         ];
+
+        # Wire up the git hooks (branch guards + CI mirror) for anyone who
+        # enters the devshell. Idempotent and quiet; never blocks shell entry.
+        shellHook = ''
+          lefthook install > /dev/null 2>&1 || true
+        '';
       };
     });
   };
