@@ -196,6 +196,7 @@ Two kinds of bindings exist:
 | `alt` `n` | New window | `window_new` |
 | `alt` `1`–`9` | Jump to window by tab number | — (fixed) |
 | `alt` `y` | Enter copy mode (browse history, select, yank) | `scrollback` |
+| `alt` `<` / `alt` `>` | Scroll the focused pane up / down (wheel events) | `scroll_up` / `scroll_down` |
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
 | `alt` `u` | Open the native agent picker | `agent_picker` |
@@ -228,6 +229,13 @@ instead of the shell:
 | `q`, `Esc` | Exit copy mode |
 
 Any workspace command (split, window switch, …) also leaves copy mode.
+
+Copy mode only reaches **primary-screen** history. Full-screen apps on the
+alternate screen (Claude Code, `vim`, `less`, `htop`) keep no terminal
+scrollback and scroll their own viewport on the mouse wheel, so copy mode
+has nothing to browse there. For those, `alt` `<` / `alt` `>` scroll the
+focused pane by sending it wheel events — but only when the app has mouse
+tracking on, so a plain shell is unaffected and keeps copy mode.
 
 Yanking sends an [OSC 52](https://sunaku.github.io/tmux-yank-osc52.html)
 clipboard-set escape sequence straight to your terminal — the same
@@ -342,6 +350,8 @@ agent_popup = "alt + a"
 agent_picker = "alt + u"
 http_popup = "alt + r"
 session_switcher = "alt + s"
+scroll_up = "alt + <"
+scroll_down = "alt + >"
 ```
 
 Run `katu reload` to apply changes to a running server without killing any
