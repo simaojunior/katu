@@ -59,7 +59,9 @@ pub fn pick(agents: &[AgentEntry], capture: impl Fn(&AgentEntry) -> String) -> O
         // typing and moving don't hammer the server.
         let current = rows.get(selected).copied();
         if current != preview_for {
-            preview = current.map(|index| capture(&agents[index])).unwrap_or_default();
+            preview = current
+                .map(|index| capture(&agents[index]))
+                .unwrap_or_default();
             preview_for = current;
         }
         draw(&mut stdout, agents, &rows, selected, &query, &preview);
@@ -218,7 +220,11 @@ fn agent_line(agent: &AgentEntry, inner: usize) -> String {
     );
     // The colored marker sits outside the width budget's plain fitting, so
     // color the leading marker and fit the rest to the inner width.
-    format!("{color}{}\x1b[0m{}", marker_prefix(&line), fit_rest(&line, inner))
+    format!(
+        "{color}{}\x1b[0m{}",
+        marker_prefix(&line),
+        fit_rest(&line, inner)
+    )
 }
 
 /// The " ● " prefix (space, marker, space) rendered in the status color.
@@ -341,7 +347,10 @@ mod tests {
         let lines = preview_lines(content, 2, 20);
         assert_eq!(lines.len(), 2, "capped to max_rows: {lines:?}");
         assert!(lines[0].starts_with("line two"), "{lines:?}");
-        assert!(lines[1].starts_with("last"), "trailing blanks trimmed: {lines:?}");
+        assert!(
+            lines[1].starts_with("last"),
+            "trailing blanks trimmed: {lines:?}"
+        );
         assert_eq!(lines[0].chars().count(), 20, "padded to width");
     }
 

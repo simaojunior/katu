@@ -65,10 +65,7 @@ pub fn draw(app: &App, cols: u16, rows: u16) -> Vec<u8> {
     for _ in response_rows.len()..avail {
         frame.push_str(&boxed_row("", width));
     }
-    frame.push_str(&frame_bottom(
-        &format!(" {} ", footer::hint(app)),
-        width,
-    ));
+    frame.push_str(&frame_bottom(&format!(" {} ", footer::hint(app)), width));
     if let Mode::Overlay(state) = &app.mode {
         frame.push_str(&overlay::draw_overlay(app, state, cols, rows));
     }
@@ -201,8 +198,8 @@ pub(super) fn visible_width(text: &str) -> usize {
 mod tests {
     use super::super::app::{App, Focus};
     use super::super::model::{Method, ResponseData};
-    use crate::palette::URUCUM;
     use super::*;
+    use crate::palette::URUCUM;
 
     pub(crate) fn rendered(app: &App) -> String {
         String::from_utf8(draw(app, 80, 24)).expect("frames are valid UTF-8")

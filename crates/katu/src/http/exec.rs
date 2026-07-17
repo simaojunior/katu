@@ -225,9 +225,8 @@ mod tests {
 
     #[test]
     fn server_errors_are_responses_not_errors() -> Result<(), ExecError> {
-        let url = one_shot_server(
-            "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 5\r\n\r\noops!",
-        );
+        let url =
+            one_shot_server("HTTP/1.1 500 Internal Server Error\r\ncontent-length: 5\r\n\r\noops!");
         let response = send(&get(url), Duration::from_secs(5), BODY_CAP)?;
         assert_eq!(response.status, 500);
         assert_eq!(response.body, b"oops!");
@@ -236,8 +235,7 @@ mod tests {
 
     #[test]
     fn oversized_bodies_are_capped_and_flagged() -> Result<(), ExecError> {
-        let url =
-            one_shot_server("HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n0123456789ab");
+        let url = one_shot_server("HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n0123456789ab");
         let response = send(&get(url), Duration::from_secs(5), 8)?;
         assert_eq!(response.body, b"01234567");
         assert!(response.truncated);
@@ -247,7 +245,11 @@ mod tests {
     #[test]
     fn connection_refused_is_an_http_error() {
         // Port 1 on loopback: nothing listens there.
-        let result = send(&get("http://127.0.0.1:1".into()), Duration::from_secs(5), BODY_CAP);
+        let result = send(
+            &get("http://127.0.0.1:1".into()),
+            Duration::from_secs(5),
+            BODY_CAP,
+        );
         assert!(matches!(result, Err(ExecError::Http(_))), "{result:?}");
     }
 

@@ -41,9 +41,9 @@
 
     devShells = forAllSystems (pkgs: let
       inherit (pkgs) mkShell;
-      rust-toolchain = pkgs.rust-bin.stable.latest.default.override {
-        extensions = ["rust-src" "rust-analyzer" "clippy" "rustfmt"];
-      };
+      # Pinned by rust-toolchain.toml so the devshell and CI share one
+      # rustfmt/clippy, keeping `cargo fmt --all --check` deterministic.
+      rust-toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
     in {
       default = mkShell {
         name = "katu";

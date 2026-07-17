@@ -73,7 +73,14 @@ pub fn run() -> Result<()> {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     if let Some(effect) = input::handle_key(&mut app, key) {
-                        perform(effect, &mut app, &store, &outcomes_tx, timeout, &mut in_flight)?;
+                        perform(
+                            effect,
+                            &mut app,
+                            &store,
+                            &outcomes_tx,
+                            timeout,
+                            &mut in_flight,
+                        )?;
                     }
                 }
                 // The next loop iteration re-reads the size and redraws.

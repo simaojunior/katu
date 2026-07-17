@@ -47,9 +47,7 @@ pub fn base64_encode(data: &[u8]) -> String {
         let b2 = chunk.get(2).copied();
 
         out.push(BASE64_ALPHABET[(b0 >> 2) as usize] as char);
-        out.push(
-            BASE64_ALPHABET[(((b0 & 0b11) << 4) | (b1.unwrap_or(0) >> 4)) as usize] as char,
-        );
+        out.push(BASE64_ALPHABET[(((b0 & 0b11) << 4) | (b1.unwrap_or(0) >> 4)) as usize] as char);
         out.push(match b1 {
             Some(b1) => {
                 BASE64_ALPHABET[(((b1 & 0b1111) << 2) | (b2.unwrap_or(0) >> 6)) as usize] as char

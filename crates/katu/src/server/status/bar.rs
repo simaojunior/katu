@@ -51,7 +51,11 @@ fn draw_tab_bar(
         left.push(Segment::new(text_color, false, format!("  {}", i + 1)));
         let icon = process_icon(&tab.process);
         left.push(Segment::new(icon.fg, icon.bold, format!(" {}", icon.text)));
-        left.push(Segment::new(text_color, tab.active, format!(" {}", tab.cwd)));
+        left.push(Segment::new(
+            text_color,
+            tab.active,
+            format!(" {}", tab.cwd),
+        ));
         if tab.active && tab.zoomed {
             left.push(Segment::new(palette.zoom_badge, true, " Z"));
         }
@@ -67,7 +71,11 @@ fn draw_tab_bar(
     let (hour, clock) = local_time();
     let mut right = vec![
         Segment::new(palette.date, true, format!(" {CALENDAR}  {clock}")),
-        Segment::new(palette.clock_icon, false, format!(" {}  ", TIME_ICONS[hour])),
+        Segment::new(
+            palette.clock_icon,
+            false,
+            format!(" {}  ", TIME_ICONS[hour]),
+        ),
     ];
     if let Some((capacity, charging)) = battery() {
         right.push(Segment::new(
@@ -176,7 +184,11 @@ fn append_segment(out: &mut Vec<Segment>, segment: LayoutSegment, ctx: &SegmentC
                     let icon = process_icon(&tab.process);
                     out.push(Segment::new(icon.fg, icon.bold, format!(" {}", icon.text)));
                 }
-                out.push(Segment::new(text_color, tab.active, format!(" {}", tab.cwd)));
+                out.push(Segment::new(
+                    text_color,
+                    tab.active,
+                    format!(" {}", tab.cwd),
+                ));
                 if tab.active && tab.zoomed {
                     out.push(Segment::new(palette.zoom_badge, true, " Z"));
                 }
@@ -193,7 +205,11 @@ fn append_segment(out: &mut Vec<Segment>, segment: LayoutSegment, ctx: &SegmentC
         LayoutSegment::Clock => {
             let (hour, clock) = local_time();
             if ctx.icons {
-                out.push(Segment::new(palette.date, true, format!(" {CALENDAR}  {clock}")));
+                out.push(Segment::new(
+                    palette.date,
+                    true,
+                    format!(" {CALENDAR}  {clock}"),
+                ));
                 out.push(Segment::new(
                     palette.clock_icon,
                     false,
@@ -229,10 +245,18 @@ fn append_segment(out: &mut Vec<Segment>, segment: LayoutSegment, ctx: &SegmentC
             ));
         }
         LayoutSegment::Host => {
-            out.push(Segment::new(palette.active_text, true, format!(" {} ", hostname())));
+            out.push(Segment::new(
+                palette.active_text,
+                true,
+                format!(" {} ", hostname()),
+            ));
         }
         LayoutSegment::Username => {
-            out.push(Segment::new(palette.active_text, true, format!(" {} ", username())));
+            out.push(Segment::new(
+                palette.active_text,
+                true,
+                format!(" {} ", username()),
+            ));
         }
         LayoutSegment::Identity => {
             let (win, pane) = ctx.location;
@@ -274,10 +298,24 @@ pub fn draw_craftzdog(
     ];
     for (i, tab) in tabs.iter().enumerate() {
         if tab.active {
-            left.push(Segment::styled(YELLOW, BASE2, false, format!(" {} ", i + 1)));
-            left.push(Segment::styled(BASE2, YELLOW, false, format!(" {} ", tab.cwd)));
+            left.push(Segment::styled(
+                YELLOW,
+                BASE2,
+                false,
+                format!(" {} ", i + 1),
+            ));
+            left.push(Segment::styled(
+                BASE2,
+                YELLOW,
+                false,
+                format!(" {} ", tab.cwd),
+            ));
         } else {
-            left.push(Segment::new(BASE0, false, format!(" {}  {} ", i + 1, tab.cwd)));
+            left.push(Segment::new(
+                BASE0,
+                false,
+                format!(" {}  {} ", i + 1, tab.cwd),
+            ));
         }
     }
 
@@ -315,7 +353,9 @@ fn compose(
         let take = usize::from(left_budget - used);
         let text: String = segment.text.chars().take(take).collect();
         used += text.chars().count() as u16;
-        buf.extend_from_slice(sgr(segment.fg, segment.bg.unwrap_or(base_bg), segment.bold).as_bytes());
+        buf.extend_from_slice(
+            sgr(segment.fg, segment.bg.unwrap_or(base_bg), segment.bold).as_bytes(),
+        );
         buf.extend_from_slice(text.as_bytes());
     }
 

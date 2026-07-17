@@ -182,10 +182,7 @@ impl App {
 
     pub(super) fn scroll_by(&mut self, delta: isize) {
         let max = self.response_lines().saturating_sub(1);
-        self.response_scroll = self
-            .response_scroll
-            .saturating_add_signed(delta)
-            .min(max);
+        self.response_scroll = self.response_scroll.saturating_add_signed(delta).min(max);
     }
 }
 
@@ -218,7 +215,10 @@ mod tests {
     fn a_failed_send_reports_in_the_notice_line() {
         let mut app = App::new();
         let generation = app.start_in_flight();
-        app.apply_outcome(generation, Err(ExecError::Http("connection refused".into())));
+        app.apply_outcome(
+            generation,
+            Err(ExecError::Http("connection refused".into())),
+        );
         assert_eq!(app.notice.as_deref(), Some("connection refused"));
         assert_eq!(app.response, None);
     }

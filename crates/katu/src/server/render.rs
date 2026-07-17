@@ -302,7 +302,10 @@ mod tests {
         assert!(out.contains("56789"), "{out:?}"); // "56789" from row 0
         assert!(out.contains("abcdefghij"), "{out:?}"); // whole middle row
         assert!(out.contains("ZYXW"), "{out:?}"); // "ZYXW" from row 2
-        assert!(!out.contains("qwertyuiop"), "row 3 must be untouched: {out:?}");
+        assert!(
+            !out.contains("qwertyuiop"),
+            "row 3 must be untouched: {out:?}"
+        );
     }
 
     #[test]
@@ -359,7 +362,10 @@ mod tests {
 
     #[test]
     fn osc9_notify_wraps_the_message() {
-        assert_eq!(osc9_notify("agent needs you"), b"\x1b]9;agent needs you\x07");
+        assert_eq!(
+            osc9_notify("agent needs you"),
+            b"\x1b]9;agent needs you\x07"
+        );
     }
 
     #[test]
