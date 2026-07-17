@@ -26,17 +26,20 @@ pub fn wheel_input(
     if mode == MouseProtocolMode::None {
         return None;
     }
-    let button = match direction {
+    let button: u8 = match direction {
         ScrollDirection::Up => 64,
         ScrollDirection::Down => 65,
     };
     let mut out = Vec::new();
     for _ in 0..notches {
         match encoding {
+            // SGR: `ESC [ < button ; col ; row M`, at the top-left cell.
             MouseProtocolEncoding::Sgr => {
                 out.extend_from_slice(format!("\x1b[<{button};1;1M").as_bytes());
             }
-            _ => {}
+            // Legacy X10/UTF-8: `ESC [ M` then button, col, row each + 32.
+            // Col/row 1 stay single-byte, so UTF-8 matches the X10 form here.
+            _ => out.extend_from_slice(&[0x1b, b'[', b'M', 32 + button, 33, 33]),
         }
     }
     Some(out)
@@ -66,5 +69,17 @@ mod tests {
             1,
         );
         assert_eq!(bytes, None);
+    }
+
+    #[test]
+    fn x10_wheel_down_uses_the_legacy_byte_encoding() {
+        let bytes = wheel_input(
+            MouseProtocolMode::Press,
+            MouseProtocolEncoding::Default,
+            ScrollDirection::Down,
+            1,
+        );
+        // ESC [ M, then 32+button (65) = 97, 32+col (1) = 33, 32+row (1) = 33.
+        assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 97, 33, 33]));
     }
 }
