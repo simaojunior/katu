@@ -81,7 +81,14 @@ pub(super) fn body_rows(app: &App, width: usize, avail: usize) -> Vec<String> {
         ResponseView::Headers => response
             .headers
             .iter()
-            .map(|(name, value)| format!("{}{name}{}: {}{value}{RESET}", fg(OCRE), fg(MATA), fg(PALHA)))
+            .map(|(name, value)| {
+                format!(
+                    "{}{name}{}: {}{value}{RESET}",
+                    fg(OCRE),
+                    fg(MATA),
+                    fg(PALHA)
+                )
+            })
             .collect(),
     };
     lines

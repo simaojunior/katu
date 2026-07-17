@@ -202,11 +202,7 @@ async fn handle_connection(state: Arc<State>, stream: UnixStream) -> Result<()> 
             let response = capture_session(&state, &name, pane).await;
             respond(&mut writer, &response).await
         }
-        Request::CapturePane {
-            name,
-            window,
-            pane,
-        } => {
+        Request::CapturePane { name, window, pane } => {
             let response = capture_pane_at(&state, &name, window, pane).await;
             respond(&mut writer, &response).await
         }
@@ -419,7 +415,11 @@ async fn resurrect_sessions(state: &Arc<State>, cols: u16, rows: u16) -> Respons
             Err(err) => warn!(%name, %err, "failed to restore session"),
         }
     }
-    info!(restored = restored.len(), skipped = skipped.len(), "sessions resurrected");
+    info!(
+        restored = restored.len(),
+        skipped = skipped.len(),
+        "sessions resurrected"
+    );
     let mut message = format!("resurrected {} session(s)", restored.len());
     if !skipped.is_empty() {
         message.push_str(&format!(

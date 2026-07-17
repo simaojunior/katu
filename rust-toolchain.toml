@@ -1,0 +1,7 @@
+# Single source of truth for the Rust toolchain: the Nix devshell reads this
+# via rust-overlay's fromRustupToolchainFile, and CI pins the same version, so
+# `cargo fmt --all --check` gives identical results locally and in CI.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]
+profile = "minimal"

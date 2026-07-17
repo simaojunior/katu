@@ -17,10 +17,18 @@ fn line(glyph_color: (u8, u8, u8), glyph: &str, text: &str) -> String {
 
 /// A 5×7 dot-matrix bitmap font, just enough letters to spell "KATU".
 /// `#` is a lit cell, anything else is blank.
-const FONT_K: [&str; 7] = ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"];
-const FONT_A: [&str; 7] = ["..#..", ".#.#.", "#...#", "#####", "#...#", "#...#", "#...#"];
-const FONT_T: [&str; 7] = ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."];
-const FONT_U: [&str; 7] = ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."];
+const FONT_K: [&str; 7] = [
+    "#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#",
+];
+const FONT_A: [&str; 7] = [
+    "..#..", ".#.#.", "#...#", "#####", "#...#", "#...#", "#...#",
+];
+const FONT_T: [&str; 7] = [
+    "#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..",
+];
+const FONT_U: [&str; 7] = [
+    "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+];
 
 /// Visible-cell width of one wordmark row: 4 letters × (5 cells + 2-space
 /// gap), matched by a unit test below.
@@ -99,7 +107,12 @@ fn print_logo(stdout: &mut impl Write, term_cols: u16) {
     let pad = " ".repeat((usize::from(term_cols) - LOGO_WIDTH) / 2);
 
     for row in 0..7 {
-        let _ = writeln!(stdout, "{pad}{}{ICON_GAP}{}", icon_row(row), wordmark_row(row));
+        let _ = writeln!(
+            stdout,
+            "{pad}{}{ICON_GAP}{}",
+            icon_row(row),
+            wordmark_row(row)
+        );
     }
 
     let accent_pad = " ".repeat(pad.len() + ICON_WIDTH + ICON_GAP.len());

@@ -251,8 +251,8 @@ impl Config {
                 source,
             })?;
         }
-        let body = toml::to_string_pretty(&Self::default())
-            .expect("Config::default() always serializes");
+        let body =
+            toml::to_string_pretty(&Self::default()).expect("Config::default() always serializes");
         let contents =
             format!("# Katu configuration — see docs/manual.md for every option.\n\n{body}");
         std::fs::write(path, contents).map_err(|source| ConfigError::Write {
@@ -366,7 +366,10 @@ mod tests {
         assert!(statusline.separators, "unset switch keeps its default");
 
         // A second theme with only an accent inherits everything else.
-        assert_eq!(config.themes["nord"].accent, Some(Color::new(0x88, 0xc0, 0xd0)));
+        assert_eq!(
+            config.themes["nord"].accent,
+            Some(Color::new(0x88, 0xc0, 0xd0))
+        );
         assert_eq!(config.themes["nord"].foreground, None);
     }
 

@@ -169,7 +169,13 @@ impl SessionHandle {
 
     /// Applies a reloaded config: new status bar visibility, status theme,
     /// AI command, and notification toggle, effective on the next render.
-    pub fn reload(&self, status_bar: StatusBar, theme: StatusTheme, ai_command: String, notify: bool) {
+    pub fn reload(
+        &self,
+        status_bar: StatusBar,
+        theme: StatusTheme,
+        ai_command: String,
+        notify: bool,
+    ) {
         let _ = self.msg_tx.send(SessionMsg::ConfigChanged {
             status_bar,
             theme,
@@ -781,8 +787,7 @@ impl SessionActor {
         let newly_waiting = self.notify
             && fresh.iter().any(|(id, status)| {
                 *status == crate::agents::AgentStatus::Waiting
-                    && self.agent_notify_state.get(id)
-                        != Some(&crate::agents::AgentStatus::Waiting)
+                    && self.agent_notify_state.get(id) != Some(&crate::agents::AgentStatus::Waiting)
             });
         self.agent_notify_state = fresh;
 
@@ -1149,9 +1154,8 @@ impl SessionActor {
         // the active window pane, i.e. the project you're looking at. The
         // other kinds are singletons and ignore it.
         let cwd = self.pane_cwd(self.windows[self.active_window].active);
-        let addresses = |popup: &Popup| {
-            popup.kind == kind && (kind != PopupKind::Agent || popup.cwd == cwd)
-        };
+        let addresses =
+            |popup: &Popup| popup.kind == kind && (kind != PopupKind::Agent || popup.cwd == cwd);
 
         // Already showing the addressed popup? Hide it.
         if let Some(popup) = self.popups.iter_mut().find(|p| addresses(p) && p.visible) {
@@ -1472,7 +1476,11 @@ impl SessionActor {
         let old_scrollback = pane.parser.screen().scrollback() as i64;
         // SCROLLBACK_LINES bounds the real history; any large value gets
         // clamped by vt100 to whatever's actually available.
-        let target = if to_oldest { SCROLLBACK_LINES as i64 } else { 0 };
+        let target = if to_oldest {
+            SCROLLBACK_LINES as i64
+        } else {
+            0
+        };
         pane.parser.set_scrollback(target.max(0) as usize);
         let actual_scrollback = pane.parser.screen().scrollback() as i64;
         let delta = actual_scrollback - old_scrollback;
@@ -1738,7 +1746,12 @@ impl SessionActor {
     /// downgraded to a plain shell); `resume_flag`, if configured, is
     /// appended so e.g. Claude Code's `--continue` resumes the most
     /// recent conversation for the leaf's restored cwd.
-    fn spawn_node(&mut self, snapshot: &NodeSnapshot, rect: Rect, resume_flag: &str) -> Result<Node> {
+    fn spawn_node(
+        &mut self,
+        snapshot: &NodeSnapshot,
+        rect: Rect,
+        resume_flag: &str,
+    ) -> Result<Node> {
         match snapshot {
             NodeSnapshot::Leaf { cwd, agent } => {
                 let program = agent.then(|| {

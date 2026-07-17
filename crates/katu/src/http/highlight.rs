@@ -61,7 +61,11 @@ fn push_value(value: &Value, depth: usize, prefix: String, suffix: &str, lines: 
         Value::Object(members) if !members.is_empty() => {
             lines.push(format!("{pad}{prefix}{punct}{{{RESET}"));
             for (position, (key, member)) in members.iter().enumerate() {
-                let comma = if position + 1 < members.len() { "," } else { "" };
+                let comma = if position + 1 < members.len() {
+                    ","
+                } else {
+                    ""
+                };
                 let key_prefix = format!(
                     "{}{}{RESET}{punct}: {RESET}",
                     fg(OCRE),
@@ -98,7 +102,12 @@ fn hex_preview(body: &[u8]) -> Vec<String> {
         body.len(),
         HEX_HEAD.min(body.len()),
     )];
-    for chunk in body.iter().take(HEX_HEAD).collect::<Vec<_>>().chunks(HEX_PER_LINE) {
+    for chunk in body
+        .iter()
+        .take(HEX_HEAD)
+        .collect::<Vec<_>>()
+        .chunks(HEX_PER_LINE)
+    {
         let hex: Vec<String> = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
         lines.push(format!("{}{}{RESET}", fg(PALHA), hex.join(" ")));
     }
@@ -113,7 +122,10 @@ mod tests {
         ResponseData {
             status: 200,
             status_text: "OK".into(),
-            headers: vec![("Content-Type".into(), "application/json; charset=utf-8".into())],
+            headers: vec![(
+                "Content-Type".into(),
+                "application/json; charset=utf-8".into(),
+            )],
             body: body.as_bytes().to_vec(),
             truncated: false,
             duration_ms: 1,
@@ -198,7 +210,10 @@ mod tests {
         response.headers = vec![("content-type".into(), "text/plain".into())];
         response.truncated = true;
         let plain = stripped(&body_lines(&response));
-        assert_eq!(plain.last().map(String::as_str), Some("— truncated at 2 MB —"));
+        assert_eq!(
+            plain.last().map(String::as_str),
+            Some("— truncated at 2 MB —")
+        );
     }
 
     #[test]

@@ -33,13 +33,14 @@ pre-push:
           printf '\n  \033[1;31m\xe2\x9c\x8b Direct pushes from %s are blocked. Open a PR.\033[0m\n\n' "$branch"
           exit 1
         fi
-    # Don't push code that fails to lint or test. (`cargo fmt --all --check`
-    # is intentionally omitted for now: the devshell's rustfmt disagrees with
-    # the committed formatting — re-add it once the toolchain is pinned so the
-    # local check matches CI exactly.)
-    clippy:
+    # Mirror the CI `check` job so nothing red leaves the machine. The
+    # toolchain is pinned in rust-toolchain.toml, so fmt matches CI exactly.
+    fmt:
       priority: 2
+      run: cargo fmt --all --check
+    clippy:
+      priority: 3
       run: cargo clippy --workspace --all-targets -- -D warnings
     test:
-      priority: 3
+      priority: 4
       run: cargo test --workspace

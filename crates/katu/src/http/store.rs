@@ -171,7 +171,11 @@ impl Store {
     pub fn requests(&self) -> Result<Vec<RequestSpec>, StoreError> {
         let mut requests = Vec::new();
         if let Some(path) = &self.project_file {
-            requests.extend(self.read_toml::<ProjectFile>(path)?.unwrap_or_default().request);
+            requests.extend(
+                self.read_toml::<ProjectFile>(path)?
+                    .unwrap_or_default()
+                    .request,
+            );
         }
         let dir = self.root.join("collections");
         let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -278,10 +282,8 @@ mod tests {
     use super::*;
 
     fn scratch_store(tag: &str) -> (Store, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "katu-http-store-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("katu-http-store-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = Store::at(dir.join("http"), None);
         (store, dir)
@@ -408,7 +410,11 @@ mod tests {
         })?;
         let project_path = dir.join("repo/.katu/http.toml");
         std::fs::create_dir_all(project_path.parent().expect("parent")).ok();
-        std::fs::write(&project_path, "[[request]]\nname = \"project\"\nmethod = \"GET\"\nurl = \"http://x\"\n").ok();
+        std::fs::write(
+            &project_path,
+            "[[request]]\nname = \"project\"\nmethod = \"GET\"\nurl = \"http://x\"\n",
+        )
+        .ok();
         let store = Store::at(store.root.clone(), Some(project_path));
         let names: Vec<Option<String>> = store
             .requests()?

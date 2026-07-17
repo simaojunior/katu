@@ -72,9 +72,7 @@ fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
         }
         KeyCode::Char('j') | KeyCode::Down => app.focus = neighbor(app, 1),
         KeyCode::Char('k') | KeyCode::Up => app.focus = neighbor(app, -1),
-        KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Right
-            if app.focus == Focus::Method =>
-        {
+        KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Right if app.focus == Focus::Method => {
             app.request.method = app.request.method.next();
         }
         KeyCode::Char('h') | KeyCode::Left if app.focus == Focus::Method => {
@@ -99,7 +97,12 @@ fn normal_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
     None
 }
 
-fn edit_key(app: &mut App, key: KeyEvent, target: EditTarget, mut editor: Editor) -> Option<Effect> {
+fn edit_key(
+    app: &mut App,
+    key: KeyEvent,
+    target: EditTarget,
+    mut editor: Editor,
+) -> Option<Effect> {
     match key.code {
         KeyCode::Esc => cancel_edit(app, target),
         KeyCode::Enter => return commit_edit(app, target, editor.buffer),

@@ -62,11 +62,7 @@ pub(super) fn draw_overlay(app: &App, state: &OverlayState, cols: u16, rows: u16
         out.push_str(&row(&content, inner));
     }
     out.push_str(&move_to(top + 2 + visible, left));
-    out.push_str(&format!(
-        "{}╰{}╯{RESET}",
-        fg(MATA),
-        "─".repeat(width - 2),
-    ));
+    out.push_str(&format!("{}╰{}╯{RESET}", fg(MATA), "─".repeat(width - 2),));
     out
 }
 

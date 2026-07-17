@@ -43,10 +43,13 @@ impl FromStr for Color {
         if hex.len() != 6 {
             return Err(bad());
         }
-        let component = |range: std::ops::Range<usize>| {
-            u8::from_str_radix(&hex[range], 16).map_err(|_| bad())
-        };
-        Ok(Color::new(component(0..2)?, component(2..4)?, component(4..6)?))
+        let component =
+            |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).map_err(|_| bad());
+        Ok(Color::new(
+            component(0..2)?,
+            component(2..4)?,
+            component(4..6)?,
+        ))
     }
 }
 

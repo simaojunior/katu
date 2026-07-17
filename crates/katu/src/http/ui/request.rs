@@ -53,7 +53,10 @@ pub(super) fn header_row(app: &App, index: usize, width: usize) -> String {
         }
     }
     let (name, value) = &app.request.headers[index];
-    let joined = fit(&format!("{name}: {value}"), width.saturating_sub(GUTTER + 4));
+    let joined = fit(
+        &format!("{name}: {value}"),
+        width.saturating_sub(GUTTER + 4),
+    );
     let focused = app.focus == Focus::Header(index) && app.mode == Mode::Normal;
     field_row(
         "header",
@@ -67,7 +70,10 @@ pub(super) fn body_row(app: &App, width: usize) -> String {
     // A greyed hint still has to show focus; take the accent when focused.
     let hint = if focused { fg(app.accent) } else { fg(MATA) };
     let summary = if !app.request.method.allows_body() {
-        format!("{hint}(not sent for {}){RESET}", app.request.method.as_str())
+        format!(
+            "{hint}(not sent for {}){RESET}",
+            app.request.method.as_str()
+        )
     } else {
         match &app.request.body {
             None => format!("{hint}(press b to edit in $EDITOR){RESET}"),

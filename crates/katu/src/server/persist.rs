@@ -62,8 +62,7 @@ pub fn save(path: &Path, sessions: Vec<SessionSnapshot>) -> Result<()> {
     }
     let json = serde_json::to_vec_pretty(&Snapshot { sessions })
         .context("failed to encode session snapshot")?;
-    std::fs::write(path, json)
-        .with_context(|| format!("failed to write {}", path.display()))?;
+    std::fs::write(path, json).with_context(|| format!("failed to write {}", path.display()))?;
     paths::restrict_to_owner(path)
         .with_context(|| format!("failed to restrict {}", path.display()))?;
     Ok(())
