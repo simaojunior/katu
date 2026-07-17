@@ -60,6 +60,8 @@ impl KeyMap {
             bind(&bindings.popup, Alt(b'p'), Cmd::TogglePopup);
             bind(&bindings.agent_popup, Alt(b'a'), Cmd::ToggleAgentPopup);
             bind(&bindings.http_popup, Alt(b'r'), Cmd::ToggleHttpPopup);
+            bind(&bindings.scroll_up, Alt(b'<'), Cmd::ScrollPaneUp);
+            bind(&bindings.scroll_down, Alt(b'>'), Cmd::ScrollPaneDown);
             for (binding, fallback, direction) in [
                 (&bindings.pane_focus_left, b'h', Direction::Left),
                 (&bindings.pane_focus_down, b'j', Direction::Down),

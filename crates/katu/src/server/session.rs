@@ -23,6 +23,7 @@ use tracing::{debug, info, warn};
 
 use super::copy;
 use super::layout::{self, Node, PaneId, Rect, Removed, SplitDir};
+use super::mouse;
 use super::persist::{self, NodeSnapshot, SessionSnapshot, WindowSnapshot};
 use super::render;
 use super::status::{self, StatusTheme};
@@ -39,6 +40,9 @@ const MIN_SIZE: (u16, u16) = (10, 3);
 
 /// Scrollback lines retained per pane for the `alt+y` copy-mode view.
 const SCROLLBACK_LINES: usize = 1000;
+
+/// Wheel notches sent to a pane per `scroll_up`/`scroll_down` press.
+const WHEEL_NOTCHES: u8 = 3;
 
 /// Terminal-identity and graphics-protocol environment variables cleared
 /// from every pane. `portable_pty::CommandBuilder` inherits the *server*
@@ -940,6 +944,10 @@ impl SessionActor {
                 // Copy mode browses the popup's own pane, so its output can
                 // be scrolled and yanked without dismissing it first.
                 SessionCommand::ScrollbackEnter => self.enter_copy_mode(plan),
+                // Wheel-scroll the popup's own app (e.g. the AI popup's
+                // claude), which keeps no scrollback for copy mode.
+                SessionCommand::ScrollPaneUp => self.scroll_pane(mouse::ScrollDirection::Up),
+                SessionCommand::ScrollPaneDown => self.scroll_pane(mouse::ScrollDirection::Down),
                 SessionCommand::ClosePane => {
                     let pane = self.visible_popup().map(|popup| popup.pane);
                     if let Some(pane) = pane.and_then(|id| self.panes.get_mut(&id)) {
@@ -1020,6 +1028,8 @@ impl SessionActor {
             SessionCommand::ResizeGrow => self.resize_active_pane(layout::RESIZE_STEP, plan),
             SessionCommand::ResizeShrink => self.resize_active_pane(-layout::RESIZE_STEP, plan),
             SessionCommand::ScrollbackEnter => self.enter_copy_mode(plan),
+            SessionCommand::ScrollPaneUp => self.scroll_pane(mouse::ScrollDirection::Up),
+            SessionCommand::ScrollPaneDown => self.scroll_pane(mouse::ScrollDirection::Down),
             SessionCommand::FocusDirection { direction } => self.focus_direction(direction, plan),
             SessionCommand::FocusPane { window, pane } => {
                 // Window 0 addresses the popups (see SessionMsg::Panes) by
@@ -1090,6 +1100,26 @@ impl SessionActor {
         match self.visible_popup() {
             Some(popup) => popup.pane,
             None => self.windows[self.active_window].active,
+        }
+    }
+
+    /// Feeds wheel events to the pane in front, so a full-screen app that
+    /// tracks the mouse (claude, less) scrolls its own viewport. A no-op
+    /// when the pane isn't tracking the mouse — a shell keeps copy mode
+    /// (`alt+y`) instead of receiving stray bytes.
+    fn scroll_pane(&self, direction: mouse::ScrollDirection) {
+        let target = self.active_target_pane();
+        let Some(pane) = self.panes.get(&target) else {
+            return;
+        };
+        let screen = pane.parser.screen();
+        if let Some(bytes) = mouse::wheel_input(
+            screen.mouse_protocol_mode(),
+            screen.mouse_protocol_encoding(),
+            direction,
+            WHEEL_NOTCHES,
+        ) {
+            let _ = pane.input_tx.send(bytes);
         }
     }
 

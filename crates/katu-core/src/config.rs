@@ -144,6 +144,11 @@ pub struct Bindings {
     /// Opens an interactive session switcher (fzf): pick an existing
     /// session, or type a new name to create and switch to it on the spot.
     pub session_switcher: String,
+    /// Scroll the focused pane up/down by feeding it mouse-wheel events —
+    /// lets a full-screen app (claude, less) that keeps no terminal
+    /// scrollback be scrolled from the keyboard.
+    pub scroll_up: String,
+    pub scroll_down: String,
 }
 
 impl Default for Bindings {
@@ -178,6 +183,8 @@ impl Default for Bindings {
             agent_picker: "alt + u".into(),
             http_popup: "alt + r".into(),
             session_switcher: "alt + s".into(),
+            scroll_up: "alt + <".into(),
+            scroll_down: "alt + >".into(),
         }
     }
 }
@@ -298,6 +305,13 @@ mod tests {
         assert_eq!(config.bindings.pane_focus_left, "alt + h");
         assert_eq!(config.bindings.pane_resize_left, "alt + H");
         assert_eq!(config.bindings.http_popup, "alt + r");
+    }
+
+    #[test]
+    fn scroll_bindings_default_to_alt_angle_brackets() {
+        let bindings = Bindings::default();
+        assert_eq!(bindings.scroll_up, "alt + <");
+        assert_eq!(bindings.scroll_down, "alt + >");
     }
 
     #[test]

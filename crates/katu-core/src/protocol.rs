@@ -101,6 +101,11 @@ pub enum SessionCommand {
     /// Enter scrollback view on the active pane; navigation keys are then
     /// handled by the server until exit (`q`/`Esc`).
     ScrollbackEnter,
+    /// Scroll the focused pane up/down by feeding it mouse-wheel events —
+    /// for full-screen apps (claude, less) that scroll their own viewport
+    /// and keep no terminal scrollback for copy mode to browse.
+    ScrollPaneUp,
+    ScrollPaneDown,
     /// Move focus to the pane in a direction (alt+h/j/k/l by default).
     FocusDirection {
         direction: Direction,
@@ -263,6 +268,8 @@ mod tests {
             SessionCommand::SelectWindow { index: 3 },
             SessionCommand::ToggleHttpPopup,
             SessionCommand::NewHttpWindow,
+            SessionCommand::ScrollPaneUp,
+            SessionCommand::ScrollPaneDown,
         ] {
             let json = serde_json::to_string(&cmd).unwrap();
             assert_eq!(serde_json::from_str::<SessionCommand>(&json).unwrap(), cmd);
