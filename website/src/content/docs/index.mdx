@@ -1,0 +1,71 @@
+---
+title: Katu
+description: A minimalist terminal multiplexer with first-class AI context.
+template: splash
+hero:
+  tagline: >-
+    A minimalist terminal multiplexer with first-class AI context. Semantic
+    verbs instead of cryptic flags, sessions that survive disconnects, and
+    agent-awareness built in from the start.
+  image:
+    file: ../../assets/logo.svg
+    alt: Katu
+  actions:
+    - text: Quick start
+      link: /katu/guides/quick-start/
+      icon: right-arrow
+      variant: primary
+    - text: View on GitHub
+      link: https://github.com/simaojunior/katu
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+import panes from "../../assets/screenshot-panes.png";
+
+<img
+  src={panes.src}
+  alt="Two katu windows with splits and the katu status bar"
+  style="border-radius:0.6rem;width:100%;max-width:920px;display:block;margin:2rem auto;"
+/>
+
+## Why "Katu"
+
+_Katu_ is Tupi-Guarani for **"good," "proper," or "well made"** — the standard a
+tool has to meet before it earns a place in a terminal you live in all day.
+tmux does everything; Katu is smaller, built around the two things you actually
+do — juggle panes and run AI agents — with nothing else demanding to be
+configured first.
+
+<CardGrid stagger>
+  <Card title="Semantic verbs" icon="seti:powershell">
+    `start`, `join`, `list`, `stop` — no cryptic flags. Sessions survive
+    disconnects and start the server on first use.
+  </Card>
+  <Card title="First-class AI context" icon="seti:robot">
+    Every session exposes its own `KATU_AI_CONTEXT` file, so your assistant
+    switches context when you switch sessions — without Katu ever talking to
+    an AI API.
+  </Card>
+  <Card title="Agent-aware status line" icon="approve-check">
+    A robot marker per window, colored by state — waiting, busy, idle — plus
+    an OSC 9 notification the moment an agent needs you.
+  </Card>
+  <Card title="Splits, windows, copy mode" icon="columns">
+    wezterm-style Alt chords, mouse-free copy mode with OSC 52 yank, and a
+    built-in HTTP request tool for testing APIs.
+  </Card>
+</CardGrid>
+
+## Get going
+
+```sh
+katu                     # attach to the last session, or create "main"
+katu start api           # create and attach to session "api"
+katu split               # split the current pane side by side
+katu window new          # open a new window (tab)
+```
+
+Then read the [Quick start](/katu/guides/quick-start/) or jump to the
+[Keybindings](/katu/guides/keybindings/).
