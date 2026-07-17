@@ -5,6 +5,7 @@
 
 mod copy;
 mod layout;
+mod mouse;
 mod persist;
 mod render;
 mod session;
