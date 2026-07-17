@@ -137,7 +137,6 @@ fn draw(
     let list_shown = rows.len().clamp(1, MAX_VISIBLE_ROWS) as u16;
     let preview = preview_lines(preview, PREVIEW_ROWS, inner);
     let preview_shown = preview.len().max(1) as u16;
-    // top, list, divider, preview, query, bottom
     let height = list_shown + preview_shown + 4;
     let x = term_cols.saturating_sub(width) / 2;
     let y = term_rows.saturating_sub(height) / 2;

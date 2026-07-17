@@ -10,7 +10,6 @@ pub fn humanize_secs(elapsed_secs: u64) -> String {
     }
 }
 
-/// Current time as Unix seconds.
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

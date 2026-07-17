@@ -20,7 +20,7 @@ pub(super) fn draw_overlay(app: &App, state: &OverlayState, cols: u16, rows: u16
     // Keep the selection inside the window.
     let first = state.selected.saturating_sub(visible - 1);
 
-    let height = visible + 3; // top border + filter row + items + bottom
+    let height = visible + 3;
     let top = (rows as usize - height) / 2;
     let left = (cols as usize - width) / 2 + 1;
 
