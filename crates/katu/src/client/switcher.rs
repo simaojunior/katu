@@ -102,7 +102,7 @@ fn draw(stdout: &mut std::io::Stdout, rows: &[Row], selected: usize, query: &str
     let (term_cols, term_rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let width = term_cols.clamp(28, 70);
     let rows_shown = rows.len().clamp(1, MAX_VISIBLE_ROWS) as u16;
-    let height = rows_shown + 4; // top border, query line, blank, bottom border
+    let height = rows_shown + 4;
     let x = term_cols.saturating_sub(width) / 2;
     let y = term_rows.saturating_sub(height) / 2;
     let inner = (width - 2) as usize;

@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 pub struct SessionInfo {
     pub name: String,
     pub windows: u32,
-    /// Number of clients currently attached.
     pub attached_clients: u32,
     /// Unix timestamp (seconds) of creation.
     pub created_unix: u64,

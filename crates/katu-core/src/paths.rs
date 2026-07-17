@@ -16,7 +16,6 @@ pub fn runtime_dir() -> PathBuf {
     data_dir().join("run")
 }
 
-/// Unix socket the server listens on.
 pub fn socket_path() -> PathBuf {
     runtime_dir().join("katu.sock")
 }
@@ -28,7 +27,6 @@ pub fn data_dir() -> PathBuf {
         .join(".katu")
 }
 
-/// Server log file.
 pub fn server_log_path() -> PathBuf {
     data_dir().join("server.log")
 }
