@@ -32,6 +32,8 @@ katu agents --pick   # fzf picker; enter jumps to the agent's pane
 `display-popup` style. `alt` `u` opens the native agent picker with a live
 output preview, and `alt` `p` gives you a scratch-shell popup.
 
+![The agent picker listing three agents (waiting, busy, idle) with a live output preview of the highlighted one](../../../assets/screenshot-agent-picker.png)
+
 The status line marks any window hosting an agent with a robot icon colored by
 state — **yellow** waiting for your input, **red** busy, **green** idle — so a
 glance at the bar tells you which agent needs attention. When an agent starts
