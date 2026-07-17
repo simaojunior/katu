@@ -4,9 +4,8 @@
 //! like `shugyo`: window tabs with a per-process Nerd Font icon and the
 //! pane's directory on the left, date/clock/battery/session on the right.
 //!
-//! `shugyo` ports the user's wezterm tab bar in the IBM Carbon dark
-//! palette the wezterm theme resolves to — same layout as `katu`, different
-//! colors.
+//! `shugyo` is a personal IBM Carbon dark tab bar — same layout as
+//! `katu`, different colors.
 //!
 //! `craftzdog` is a pixel-faithful clone of the user's tmux statusline
 //! (Solarized dark, flat color blocks, no separators): `session:window.pane`

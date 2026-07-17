@@ -82,6 +82,12 @@ A pane closes when its shell exits; the sibling pane takes over the space.
 
 `alt` `s` opens a session switcher — a bordered popup the client draws itself (no external picker, no dependency) — without ever detaching to your shell: type to filter, arrows or `ctrl+p`/`ctrl+k` (up) and `ctrl+n`/`ctrl+j` (down) to move, Enter to act on whatever's highlighted, Esc to cancel and stay exactly where you were. The session you're switching from always shows a filled `●`, even though it's technically already detached by the time the popup draws. "Create a new session" only ever appears as its own explicit row below any matches — typing an existing session's name never risks silently duplicating it, and creating one always shows exactly what will happen before you press Enter. This is also how `katu start <name>`/`katu join <name>` behave when you're already inside a session — attaching directly isn't possible from a nested shell (there's no OS-level channel from a process inside a pane to the client bridging your terminal), so the error message points you at `alt` `s` instead.
 
+<div align="center">
+
+<img src="assets/screenshot-switcher.png" alt="The session switcher popup listing main (current), web, and api with window counts and idle times" width="820">
+
+</div>
+
 ## Persistence
 
 `katu stop --all` (or a server restart via SIGTERM) writes every running
@@ -129,7 +135,7 @@ window instead. See `docs/manual.md` for every key and file format.
 Four themes ship with Katu:
 
 - `katu` (default) — Katu's own palette: Jenipapo (`#1A1C19`) background and Palha (`#E5DFD3`) text for a calm, high-contrast bar over long sessions; Urucum (`#C85A3C`) marks the active window and the session block, the same restraint a tiling WM gives an active border; Mata (`#4A6B53`) and Ocre (`#D9A05B`) carry inactive tabs, separators, and the clock/battery — support colors that never compete with the accent. Window tabs with a per-process Nerd Font icon and the pane's directory on the left; date, clock, battery, and session name on the right, refreshed every second. Needs a Nerd Font and a truecolor terminal.
-- `shugyo` — a wezterm-style bar (IBM Carbon dark), otherwise laid out the same as `katu`.
+- `shugyo` — an IBM Carbon dark bar, otherwise laid out the same as `katu`.
 - `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux statusline: `session:window.pane` and username in flat color blocks on the left, window tabs in the middle (the active tab gets a two-tone cream/yellow block), hostname on the right. No icons, no separators — plain truecolor only, no font requirements.
 - `minimal` — a plain reverse-video bar that works on any terminal.
 
@@ -193,6 +199,18 @@ katu agents --pick   # fzf picker; enter jumps to the agent's pane
 ```
 
 `alt` `a` toggles the AI popup: a floating pane over your work, tmux `display-popup` style. Hiding it keeps the agent running. `alt` `u` opens the agent picker in a popup, and `alt` `p` gives you a scratch-shell popup. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
+
+<div align="center">
+
+<img src="assets/screenshot-ai-popup.png" alt="The AI popup floating over an editor, showing an agent waiting for input" width="820">
+
+</div>
+
+<div align="center">
+
+<img src="assets/screenshot-agent-picker.png" alt="The agent picker listing three agents (waiting, busy, idle) with a live output preview of the highlighted one" width="820">
+
+</div>
 
 <div align="center">
 

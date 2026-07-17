@@ -362,8 +362,7 @@ baked into a session's `$KATU_AI_CONTEXT` path at creation time.
   tabs with a per-process Nerd Font icon and the pane's directory on the
   left; date, ticking clock, battery, and session name on the right.
   Needs a Nerd Font and a truecolor terminal.
-- `shugyo` — a wezterm-style bar in the IBM Carbon dark palette, same
-  layout as `katu`.
+- `shugyo` — an IBM Carbon dark bar, same layout as `katu`.
 - `craftzdog` — a pixel-faithful clone of the classic Solarized-dark tmux
   statusline: `session:window.pane` and username in flat color blocks on
   the left, window tabs in the middle (the active tab gets a two-tone

@@ -90,7 +90,7 @@ The status line is opt-in by default (`status_bar = "auto"`: hidden with one win
 | Theme | Description |
 | :--- | :--- |
 | `katu` (default) | Katu's own brand palette (§1 — Jenipapo/Palha base, Urucum accent, Mata/Ocre support colors), laid out the same as `shugyo`: window tabs with a per-process icon and the pane's directory on the left; date, clock, battery, and session name on the right. Truecolor + Nerd Font. |
-| `shugyo` | A wezterm-style bar in the IBM Carbon dark palette, same layout as `katu`. Truecolor + Nerd Font. |
+| `shugyo` | An IBM Carbon dark bar, same layout as `katu`. Truecolor + Nerd Font. |
 | `craftzdog` | A flat, Solarized-dark bar in the tradition of classic tmux status lines: `session:window.pane` and username on the left, tabs in the middle, hostname on the right. Truecolor only, no font requirements. |
 | `minimal` | A plain reverse-video bar with no color or font dependency. |
 
