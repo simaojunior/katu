@@ -10,6 +10,8 @@ sidebar:
 type to filter, arrows or `ctrl+p`/`ctrl+k` and `ctrl+n`/`ctrl+j` to move,
 Enter to act on whatever's highlighted, Esc to cancel and stay where you were.
 
+![The session switcher listing main (current), web, and api with window counts and idle times](../../../assets/screenshot-switcher.png)
+
 The session you're switching from always shows a filled `●`. "Create a new
 session" only ever appears as its own explicit row below any matches — typing
 an existing session's name never risks silently duplicating it.

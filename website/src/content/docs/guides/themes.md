@@ -17,6 +17,8 @@ Four themes ship with Katu:
   hostname on the right. No icons, no font requirements.
 - **`minimal`** — a plain reverse-video bar that works on any terminal.
 
+![The four status-line themes compared: katu, shugyo, craftzdog, and minimal](../../../assets/screenshot-themes.png)
+
 By default the bar appears only when you have more than one window
 (`status_bar = "auto"`). Set the theme under `[ui] theme` — see
 [Configuration](/katu/reference/configuration/).
