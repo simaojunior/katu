@@ -316,6 +316,7 @@ pub fn spawn(
         scroll: None,
         popups: Vec::new(),
         popup_restore: None,
+        popup_zoomed: false,
         output_tx,
         msg_tx: msg_tx.clone(),
         exit_tx,
@@ -387,6 +388,7 @@ pub fn restore(
         scroll: None,
         popups: Vec::new(),
         popup_restore: None,
+        popup_zoomed: false,
         output_tx,
         msg_tx: msg_tx.clone(),
         exit_tx,
@@ -553,6 +555,23 @@ fn popup_title(popup: &Popup) -> String {
     }
 }
 
+/// A popup's outer rectangle within `area`. Zoomed popups fill the area
+/// so an agent or long response gets the whole screen; otherwise they sit
+/// centered at 80% (but never below a usable floor on tiny terminals).
+fn popup_frame_rect(area: Rect, zoomed: bool) -> Rect {
+    if zoomed {
+        return area;
+    }
+    let cols = (area.cols * 4 / 5).max(area.cols.min(20));
+    let rows = (area.rows * 4 / 5).max(area.rows.min(6));
+    Rect {
+        x: area.x + (area.cols - cols) / 2,
+        y: area.y + (area.rows - rows) / 2,
+        cols,
+        rows,
+    }
+}
+
 /// This binary's own path, for popups/windows that re-enter katu with a
 /// subcommand. Note `spawn_pane` splits commands on whitespace, so an
 /// install path containing spaces breaks these (pre-existing picker
@@ -693,6 +712,9 @@ struct SessionActor {
     popups: Vec<Popup>,
     /// Pane of the popup to re-show once the transient picker closes.
     popup_restore: Option<PaneId>,
+    /// Whether the visible popup is zoomed to fill the screen (`alt+z`).
+    /// Reset whenever the popup is hidden, so each popup opens un-zoomed.
+    popup_zoomed: bool,
     output_tx: broadcast::Sender<Vec<u8>>,
     msg_tx: mpsc::UnboundedSender<SessionMsg>,
     exit_tx: mpsc::UnboundedSender<(String, u64)>,
@@ -941,6 +963,13 @@ impl SessionActor {
                 SessionCommand::ToggleAgentPopup => self.toggle_popup(PopupKind::Agent, plan),
                 SessionCommand::ToggleAgentPicker => self.toggle_popup(PopupKind::Picker, plan),
                 SessionCommand::ToggleHttpPopup => self.toggle_popup(PopupKind::Http, plan),
+                // Zoom the popup to fill the screen (and back), so an agent
+                // or a long HTTP response isn't boxed into the 80% frame.
+                SessionCommand::ZoomToggle => {
+                    self.popup_zoomed = !self.popup_zoomed;
+                    self.relayout();
+                    plan.full = true;
+                }
                 // Copy mode browses the popup's own pane, so its output can
                 // be scrolled and yanked without dismissing it first.
                 SessionCommand::ScrollbackEnter => self.enter_copy_mode(plan),
@@ -1144,6 +1173,7 @@ impl SessionActor {
         for popup in &mut self.popups {
             popup.visible = false;
         }
+        self.popup_zoomed = false;
     }
 
     /// Popups in a stable order — by kind priority (`POPUP_ORDER`), then
@@ -1191,6 +1221,7 @@ impl SessionActor {
         if let Some(popup) = self.popups.iter_mut().find(|p| addresses(p) && p.visible) {
             popup.visible = false;
             self.popup_restore = None;
+            self.popup_zoomed = false;
             return;
         }
         let was_visible = self.visible_popup().map(|popup| popup.pane);
@@ -1222,18 +1253,10 @@ impl SessionActor {
         }
     }
 
-    /// The popup's outer rectangle (frame included): centered, 80% of the
-    /// pane area.
+    /// The popup's outer rectangle (frame included): the whole pane area
+    /// when zoomed (`alt+z`), otherwise centered at 80%.
     fn popup_rect(&self) -> Rect {
-        let area = self.pane_area();
-        let cols = (area.cols * 4 / 5).max(area.cols.min(20));
-        let rows = (area.rows * 4 / 5).max(area.rows.min(6));
-        Rect {
-            x: area.x + (area.cols - cols) / 2,
-            y: area.y + (area.rows - rows) / 2,
-            cols,
-            rows,
-        }
+        popup_frame_rect(self.pane_area(), self.popup_zoomed)
     }
 
     /// The popup pane's content rectangle, inside the frame.
@@ -1591,6 +1614,8 @@ impl SessionActor {
         if let Some(pos) = self.popups.iter().position(|popup| popup.pane == id) {
             let kind = self.popups[pos].kind;
             self.popups.remove(pos);
+            // A dying popup can't stay zoomed; the next one opens un-zoomed.
+            self.popup_zoomed = false;
             // A closing picker restores the popup it covered.
             if kind == PopupKind::Picker {
                 if let Some(restore) = self.popup_restore.take() {
@@ -2403,5 +2428,45 @@ mod tests {
         let mut scanner = QueryScanner::default();
         let found = scanner.scan(b"\x1b[0000000000000000000c");
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    fn area() -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            cols: 100,
+            rows: 40,
+        }
+    }
+
+    #[test]
+    fn unzoomed_popup_is_centered_at_four_fifths() {
+        let rect = popup_frame_rect(area(), false);
+        assert_eq!(rect.cols, 80);
+        assert_eq!(rect.rows, 32);
+        assert_eq!(rect.x, 10);
+        assert_eq!(rect.y, 4);
+    }
+
+    #[test]
+    fn zoomed_popup_fills_the_whole_area() {
+        assert_eq!(popup_frame_rect(area(), true), area());
+    }
+
+    #[test]
+    fn zoom_never_shrinks_below_the_unzoomed_frame() {
+        // On any size, zooming only ever grows the popup.
+        for (cols, rows) in [(24u16, 8u16), (100, 40), (240, 60)] {
+            let area = Rect {
+                x: 0,
+                y: 0,
+                cols,
+                rows,
+            };
+            let unzoomed = popup_frame_rect(area, false);
+            let zoomed = popup_frame_rect(area, true);
+            assert!(zoomed.cols >= unzoomed.cols, "{cols}x{rows}");
+            assert!(zoomed.rows >= unzoomed.rows, "{cols}x{rows}");
+        }
     }
 }
