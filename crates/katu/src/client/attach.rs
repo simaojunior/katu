@@ -128,6 +128,33 @@ impl Drop for RawModeGuard {
     }
 }
 
+/// Switches the terminal to its alternate screen for the lifetime of an
+/// attachment, restoring the primary screen on drop. Without this katu
+/// paints onto the primary screen, so every repainted frame piles up in
+/// the terminal's own scrollback — and a mouse-wheel scroll browses those
+/// stale frames instead of ever reaching katu (its panes and popups can
+/// only be scrolled from copy mode). The alternate screen has no
+/// scrollback of its own, which is exactly what keeps the wheel from
+/// hijacking the view.
+struct AltScreenGuard;
+
+impl AltScreenGuard {
+    fn enter() -> Result<Self> {
+        let mut out = std::io::stdout();
+        out.write_all(b"\x1b[?1049h")?;
+        out.flush()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for AltScreenGuard {
+    fn drop(&mut self) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[?1049l");
+        let _ = out.flush();
+    }
+}
+
 /// Why the current connection's read loop ended, set by `forward_stdin`
 /// before it shuts the connection down, and consumed by the main loop in
 /// [`bridge`] to decide what happens next.
@@ -151,8 +178,6 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
     let end_reason: Arc<Mutex<Option<EndReason>>> = Arc::new(Mutex::new(None));
     let stdin_thread: Arc<Mutex<Option<Thread>>> = Arc::new(Mutex::new(None));
 
-    let _raw_mode = RawModeGuard::enable()?;
-
     {
         let writer = Arc::clone(&writer);
         let keymap = Arc::clone(&keymap);
@@ -165,62 +190,62 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
         std::thread::spawn(move || forward_resizes(&writer));
     }
 
-    let mut reader = stream;
-    let mut current = session_name.to_string();
-    loop {
-        pump_output(&mut reader);
-        let reason = end_reason.lock().expect("end reason lock poisoned").take();
-        // Switch and the agent picker both resolve a session to (re)attach
-        // to; cancelling either lands back on the current one.
-        let target = match reason {
-            None => {
-                println!("\n[katu] session '{current}' ended");
-                return Ok(());
-            }
-            Some(EndReason::Detach) => {
-                println!("\n[katu] detached from '{current}'");
-                return Ok(());
-            }
-            Some(EndReason::Switch) => {
-                let sessions = super::fetch_sessions();
-                super::switcher::pick(&sessions, &current).unwrap_or_else(|| current.clone())
-            }
-            Some(EndReason::PickAgent) => {
-                let agents = super::fetch_agents();
-                match super::agent_picker::pick(&agents, super::capture_agent) {
-                    // Focus the pane server-side before attaching to its
-                    // session, so the agent is already in view on arrival.
-                    Some(pick) => {
-                        super::focus_pane(&pick.session, pick.window, pick.pane);
-                        pick.session
+    // The exit line has to land on the primary screen, in cooked mode, so
+    // both guards drop before it prints. Everything the user interacts with
+    // happens inside this block, on the alternate screen.
+    let farewell = {
+        let _raw_mode = RawModeGuard::enable()?;
+        let _alt_screen = AltScreenGuard::enter()?;
+
+        let mut reader = stream;
+        let mut current = session_name.to_string();
+        loop {
+            pump_output(&mut reader);
+            let reason = end_reason.lock().expect("end reason lock poisoned").take();
+            // Switch and the agent picker both resolve a session to
+            // (re)attach to; cancelling either lands back on the current one.
+            let target = match reason {
+                None => break format!("[katu] session '{current}' ended"),
+                Some(EndReason::Detach) => break format!("[katu] detached from '{current}'"),
+                Some(EndReason::Switch) => {
+                    let sessions = super::fetch_sessions();
+                    super::switcher::pick(&sessions, &current).unwrap_or_else(|| current.clone())
+                }
+                Some(EndReason::PickAgent) => {
+                    let agents = super::fetch_agents();
+                    match super::agent_picker::pick(&agents, super::capture_agent) {
+                        // Focus the pane server-side before attaching to its
+                        // session, so the agent is already in view on arrival.
+                        Some(pick) => {
+                            super::focus_pane(&pick.session, pick.window, pick.pane);
+                            pick.session
+                        }
+                        None => current.clone(),
                     }
-                    None => current.clone(),
                 }
-            }
-        };
-        match reconnect(&target) {
-            Ok(new_stream) => {
-                let Ok(clone) = new_stream.try_clone() else {
-                    println!("\n[katu] failed to attach to '{target}'");
-                    return Ok(());
-                };
-                *writer.lock().expect("writer lock poisoned") = clone;
-                reader = new_stream;
-                current = target;
-                if let Some(thread) = stdin_thread
-                    .lock()
-                    .expect("stdin thread lock poisoned")
-                    .as_ref()
-                {
-                    thread.unpark();
+            };
+            match reconnect(&target) {
+                Ok(new_stream) => {
+                    let Ok(clone) = new_stream.try_clone() else {
+                        break format!("[katu] failed to attach to '{target}'");
+                    };
+                    *writer.lock().expect("writer lock poisoned") = clone;
+                    reader = new_stream;
+                    current = target;
+                    if let Some(thread) = stdin_thread
+                        .lock()
+                        .expect("stdin thread lock poisoned")
+                        .as_ref()
+                    {
+                        thread.unpark();
+                    }
                 }
-            }
-            Err(err) => {
-                println!("\n[katu] couldn't attach to '{target}': {err:#}");
-                return Ok(());
+                Err(err) => break format!("[katu] couldn't attach to '{target}': {err:#}"),
             }
         }
-    }
+    };
+    println!("\n{farewell}");
+    Ok(())
 }
 
 /// Server → stdout until the connection ends (session over, detach, or a
@@ -731,6 +756,46 @@ mod tests {
         let keymap = KeyMap::from_bindings(&bindings);
         let mut scanner = InputScanner::default();
         assert_eq!(scanner.scan(&keymap, b"\x00s"), vec![Action::SwitchSession]);
+    }
+
+    #[test]
+    fn alt_y_then_pgup_coalesced_enters_scrollback_then_forwards_pgup() {
+        let mut scanner = InputScanner::default();
+        // alt+y and PgUp arriving as one chunk (fast key presses coalesce):
+        // the scrollback toggle must not swallow the PgUp that follows it.
+        assert_eq!(
+            scan(&mut scanner, b"\x1by\x1b[5~"),
+            vec![
+                Action::Command(SessionCommand::ScrollbackEnter),
+                Action::Forward(b"\x1b[5~".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn alt_y_then_pgup_in_separate_reads() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"\x1by"),
+            vec![Action::Command(SessionCommand::ScrollbackEnter)]
+        );
+        assert_eq!(
+            scan(&mut scanner, b"\x1b[5~"),
+            vec![Action::Forward(b"\x1b[5~".to_vec())]
+        );
+    }
+
+    #[test]
+    fn alt_angle_brackets_scroll_the_pane() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(
+            scan(&mut scanner, b"\x1b<"),
+            vec![Action::Command(SessionCommand::ScrollPaneUp)]
+        );
+        assert_eq!(
+            scan(&mut scanner, b"\x1b>"),
+            vec![Action::Command(SessionCommand::ScrollPaneDown)]
+        );
     }
 
     #[test]
