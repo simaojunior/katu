@@ -67,6 +67,14 @@ pub struct AiConfig {
     /// an unrecognized flag can make an arbitrary configured AI command
     /// fail to start, so this opts in rather than guessing.
     pub resume_flag: String,
+    /// Enables the plan-usage popup (`usage_popup` binding). Off by
+    /// default and opt-in on purpose: when on, katu reads the Claude Code
+    /// OAuth token from `~/.claude/.credentials.json` and calls an
+    /// undocumented Anthropic endpoint (`/api/oauth/usage`) with it to read
+    /// the 5-hour / weekly limit percentages. The token is only ever sent
+    /// to `api.anthropic.com`, is never refreshed, and is never persisted
+    /// by katu — but the endpoint is unofficial and may change.
+    pub usage_panel: bool,
 }
 
 impl Default for AiConfig {
@@ -76,6 +84,7 @@ impl Default for AiConfig {
             command: "claude".into(),
             notify: true,
             resume_flag: String::new(),
+            usage_panel: false,
         }
     }
 }
@@ -139,6 +148,9 @@ pub struct Bindings {
     pub agent_popup: String,
     /// Open the agent picker popup (`katu agents --pick`).
     pub agent_picker: String,
+    /// Open the Claude plan-usage popup. Requires `[ai] usage_panel = true`;
+    /// otherwise the popup only explains how to enable it.
+    pub usage_popup: String,
     /// Toggle the floating HTTP request tool (`katu http`).
     pub http_popup: String,
     /// Opens an interactive session switcher (fzf): pick an existing
@@ -181,6 +193,7 @@ impl Default for Bindings {
             popup: "alt + p".into(),
             agent_popup: "alt + a".into(),
             agent_picker: "alt + u".into(),
+            usage_popup: "alt + i".into(),
             http_popup: "alt + r".into(),
             session_switcher: "alt + s".into(),
             scroll_up: "alt + <".into(),
@@ -296,6 +309,7 @@ mod tests {
         assert_eq!(config.ai.context_directory, "~/.katu/ai-contexts/");
         assert!(config.ai.notify);
         assert_eq!(config.ai.resume_flag, "");
+        assert!(!config.ai.usage_panel, "usage panel is opt-in");
         assert_eq!(config.http.environment, "");
         assert_eq!(config.http.history_limit, 200);
         assert_eq!(config.http.timeout_secs, 30);
@@ -305,6 +319,22 @@ mod tests {
         assert_eq!(config.bindings.pane_focus_left, "alt + h");
         assert_eq!(config.bindings.pane_resize_left, "alt + H");
         assert_eq!(config.bindings.http_popup, "alt + r");
+        assert_eq!(config.bindings.usage_popup, "alt + i");
+    }
+
+    #[test]
+    fn usage_panel_opts_in_and_survives_unknown_fields() {
+        // Forward compatibility: a config written before usage_panel existed
+        // still loads, keeping the opt-in default.
+        let older: Config = toml::from_str("[ai]\ncommand = \"claude\"\n").unwrap();
+        assert!(!older.ai.usage_panel);
+        assert_eq!(older.bindings.usage_popup, "alt + i");
+
+        let enabled: Config =
+            toml::from_str("[ai]\nusage_panel = true\n\n[bindings]\nusage_popup = \"alt + I\"\n")
+                .unwrap();
+        assert!(enabled.ai.usage_panel);
+        assert_eq!(enabled.bindings.usage_popup, "alt + I");
     }
 
     #[test]
