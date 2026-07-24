@@ -5,6 +5,7 @@ mod agent_picker;
 mod attach;
 mod onboarding;
 mod switcher;
+mod usage_popup;
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -12,6 +13,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::claude_usage;
 use anyhow::{bail, Context, Result};
 use katu_core::config::Config;
 use katu_core::protocol::{Request, Response, SessionCommand};
@@ -498,6 +500,16 @@ fn fetch_agents() -> Vec<agent_picker::AgentEntry> {
     // Most urgent first: waiting, then busy, then idle.
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.status));
     entries
+}
+
+/// The plan-usage snapshot for the popup, gated on the `[ai] usage_panel`
+/// opt-in. Client-side like [`fetch_agents`]: it reads the local Claude Code
+/// token and talks to Anthropic directly, never through the katu server.
+fn fetch_usage() -> Result<claude_usage::UsageSnapshot, claude_usage::UsageError> {
+    if !Config::load().unwrap_or_default().ai.usage_panel {
+        return Err(claude_usage::UsageError::Disabled);
+    }
+    claude_usage::fetch_snapshot()
 }
 
 /// Captures the visible output of the agent's pane, for the picker's
