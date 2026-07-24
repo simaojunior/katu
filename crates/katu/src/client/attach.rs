@@ -23,6 +23,8 @@ struct KeyMap {
     /// Like `session_switcher`, this opens a native client-drawn picker
     /// rather than sending a command to the server.
     agent_picker: KeyBinding,
+    /// Opens the client-drawn Claude plan-usage popup.
+    usage_popup: KeyBinding,
     prefixed: HashMap<u8, SessionCommand>,
     /// Alt+key chords; terminals send them as ESC followed by the key.
     alt: HashMap<u8, SessionCommand>,
@@ -86,6 +88,8 @@ impl KeyMap {
                 .unwrap_or(KeyBinding::Alt(b's')),
             agent_picker: keys::parse_binding(&bindings.agent_picker)
                 .unwrap_or(KeyBinding::Alt(b'u')),
+            usage_popup: keys::parse_binding(&bindings.usage_popup)
+                .unwrap_or(KeyBinding::Alt(b'i')),
             prefixed,
             alt,
         }
@@ -162,6 +166,7 @@ enum EndReason {
     Detach,
     Switch,
     PickAgent,
+    ShowUsage,
 }
 
 /// Bridges the terminal to a session, and to further sessions if the user
@@ -222,6 +227,12 @@ pub fn bridge(stream: UnixStream, session_name: &str) -> Result<()> {
                         }
                         None => current.clone(),
                     }
+                }
+                // A read-only overlay: draw it, then reattach to the session
+                // the user was already on.
+                Some(EndReason::ShowUsage) => {
+                    super::usage_popup::show(&super::fetch_usage());
+                    current.clone()
                 }
             };
             match reconnect(&target) {
@@ -317,6 +328,7 @@ enum Action {
     Detach,
     SwitchSession,
     PickAgent,
+    ShowUsage,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +404,8 @@ impl InputScanner {
                     command(&mut actions, &mut out, Action::SwitchSession);
                 } else if keymap.agent_picker == KeyBinding::Prefixed(byte) {
                     command(&mut actions, &mut out, Action::PickAgent);
+                } else if keymap.usage_popup == KeyBinding::Prefixed(byte) {
+                    command(&mut actions, &mut out, Action::ShowUsage);
                 } else if let Some(cmd) = keymap.prefixed_command(byte) {
                     command(&mut actions, &mut out, Action::Command(cmd));
                 } else {
@@ -461,6 +475,11 @@ impl InputScanner {
                     i += 2;
                     continue;
                 }
+                if keymap.usage_popup == KeyBinding::Alt(next) {
+                    command(&mut actions, &mut out, Action::ShowUsage);
+                    i += 2;
+                    continue;
+                }
                 if let Some(cmd) = keymap.alt_command(next) {
                     command(&mut actions, &mut out, Action::Command(cmd));
                     i += 2;
@@ -527,6 +546,15 @@ fn forward_stdin(
                 Action::PickAgent => {
                     *end_reason.lock().expect("end reason lock poisoned") =
                         Some(EndReason::PickAgent);
+                    shutdown_writer(writer);
+                    switching = true;
+                }
+                // Like the picker, the popup tears the connection down so it
+                // can draw full-screen, then the main loop reattaches to the
+                // same session — repainting over it.
+                Action::ShowUsage => {
+                    *end_reason.lock().expect("end reason lock poisoned") =
+                        Some(EndReason::ShowUsage);
                     shutdown_writer(writer);
                     switching = true;
                 }
@@ -604,6 +632,9 @@ mod tests {
         // it is a binding rather than a server command.
         assert_eq!(keymap.alt_command(b'u'), None);
         assert_eq!(keymap.agent_picker, KeyBinding::Alt(b'u'));
+        // alt+i is a client-drawn popup too, not a server command.
+        assert_eq!(keymap.alt_command(b'i'), None);
+        assert_eq!(keymap.usage_popup, KeyBinding::Alt(b'i'));
         assert_eq!(
             keymap.alt_command(b'r'),
             Some(SessionCommand::ToggleHttpPopup)
@@ -736,6 +767,16 @@ mod tests {
     fn alt_s_triggers_session_switch() {
         let mut scanner = InputScanner::default();
         assert_eq!(scan(&mut scanner, b"\x1bs"), vec![Action::SwitchSession]);
+    }
+
+    #[test]
+    fn alt_i_opens_the_usage_popup_after_flushing_input() {
+        let mut scanner = InputScanner::default();
+        assert_eq!(scan(&mut scanner, b"\x1bi"), vec![Action::ShowUsage]);
+        assert_eq!(
+            scan(&mut scanner, b"top\x1bi"),
+            vec![Action::Forward(b"top".to_vec()), Action::ShowUsage],
+        );
     }
 
     #[test]
