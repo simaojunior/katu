@@ -63,7 +63,7 @@ Defaults are my preference keybinding Alt chords, with a `ctrl+space` prefix for
 | `alt` `n`    | New window                              |
 | `alt` `1`–`9` | Jump to window by tab number           |
 | `alt` `y`    | Copy mode: browse history, select, and yank (see below) |
-| `alt` `<` / `alt` `>` | Scroll the focused pane up / down — sends wheel events to full-screen apps (claude, `less`) that keep no scrollback |
+| `alt` `<` / `alt` `>` | Scroll the pane in front up / down. In a popup, `alt` `k` / `alt` `j` (vim) scroll it too |
 | `alt` `p`    | Toggle the scratch-shell popup          |
 | `alt` `a`    | Toggle the AI popup                     |
 | `alt` `u`    | Agent picker popup (fzf, jumps on enter) |
@@ -201,7 +201,7 @@ katu agents --pick   # fzf picker; enter jumps to the agent's pane
 
 `alt` `a` toggles the AI popup: a floating pane over your work, tmux `display-popup` style. Hiding it keeps the agent running. `alt` `u` opens the agent picker in a popup, and `alt` `p` gives you a scratch-shell popup. The status line marks any window hosting an agent with a robot icon colored by state — yellow when the agent is **waiting for your input**, red while busy, green when idle — so a glance at the bar tells you which agent needs attention. Agent discovery uses `claude agents --json` (Claude Code ≥ 2.1.139); the command is configurable via `[ai] command`.
 
-Full-screen agents like Claude Code run on the alternate screen and scroll their own transcript on the mouse wheel, so there's no terminal scrollback for copy mode to browse. `alt` `<` / `alt` `>` scroll the focused pane by sending it wheel events — so you can page back through the conversation in the AI popup (or a tab) even without a mouse.
+Claude Code renders its transcript inline and doesn't track the mouse, so its history lands in the pane's terminal scrollback. In the AI popup, `alt` `k` / `alt` `j` (or `alt` `<` / `alt` `>`) page back through that output — vim-style, no mouse needed. A mouse-tracking full-screen app (`less`, `htop`) gets wheel events from the same keys instead, so it scrolls its own viewport.
 
 <div align="center">
 

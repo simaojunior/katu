@@ -196,7 +196,7 @@ Two kinds of bindings exist:
 | `alt` `n` | New window | `window_new` |
 | `alt` `1`–`9` | Jump to window by tab number | — (fixed) |
 | `alt` `y` | Enter copy mode (browse history, select, yank) | `scrollback` |
-| `alt` `<` / `alt` `>` | Scroll the focused pane up / down (wheel events) | `scroll_up` / `scroll_down` |
+| `alt` `<` / `alt` `>` | Scroll the pane in front up / down; popups also take `alt` `k` / `alt` `j` | `scroll_up` / `scroll_down` |
 | `alt` `p` | Toggle the scratch-shell popup | `popup` |
 | `alt` `a` | Toggle the AI popup | `agent_popup` |
 | `alt` `u` | Open the native agent picker | `agent_picker` |
@@ -230,12 +230,17 @@ instead of the shell:
 
 Any workspace command (split, window switch, …) also leaves copy mode.
 
-Copy mode only reaches **primary-screen** history. Full-screen apps on the
-alternate screen (Claude Code, `vim`, `less`, `htop`) keep no terminal
-scrollback and scroll their own viewport on the mouse wheel, so copy mode
-has nothing to browse there. For those, `alt` `<` / `alt` `>` scroll the
-focused pane by sending it wheel events — but only when the app has mouse
-tracking on, so a plain shell is unaffected and keeps copy mode.
+Copy mode reaches **primary-screen** history. True full-screen apps on the
+alternate screen (`vim`, `less`, `htop`) keep no terminal scrollback and
+scroll their own viewport on the mouse wheel, so copy mode has nothing to
+browse there; `alt` `<` / `alt` `>` scroll them by sending wheel events, but
+only when the app has mouse tracking on, so a plain shell is unaffected and
+keeps copy mode.
+
+Claude Code is different: it renders inline on the primary screen and tracks
+no mouse, so its transcript *is* in the pane's scrollback. Copy mode browses
+it, and in the AI popup `alt` `k` / `alt` `j` (or `alt` `<` / `alt` `>`) page
+through that output directly — vim-style, without entering copy mode first.
 
 Yanking sends an [OSC 52](https://sunaku.github.io/tmux-yank-osc52.html)
 clipboard-set escape sequence straight to your terminal — the same

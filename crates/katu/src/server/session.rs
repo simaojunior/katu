@@ -572,6 +572,16 @@ fn popup_frame_rect(area: Rect, zoomed: bool) -> Rect {
     }
 }
 
+/// Scrollback offset after paging `current` by `step` lines: further into
+/// history when scrolling up, back toward live output (never past it) when
+/// scrolling down.
+fn paged_scrollback(current: usize, direction: mouse::ScrollDirection, step: usize) -> usize {
+    match direction {
+        mouse::ScrollDirection::Up => current.saturating_add(step),
+        mouse::ScrollDirection::Down => current.saturating_sub(step),
+    }
+}
+
 /// This binary's own path, for popups/windows that re-enter katu with a
 /// subcommand. Note `spawn_pane` splits commands on whitespace, so an
 /// install path containing spaces breaks these (pre-existing picker
@@ -973,10 +983,17 @@ impl SessionActor {
                 // Copy mode browses the popup's own pane, so its output can
                 // be scrolled and yanked without dismissing it first.
                 SessionCommand::ScrollbackEnter => self.enter_copy_mode(plan),
-                // Wheel-scroll the popup's own app (e.g. the AI popup's
-                // claude), which keeps no scrollback for copy mode.
-                SessionCommand::ScrollPaneUp => self.scroll_pane(mouse::ScrollDirection::Up),
-                SessionCommand::ScrollPaneDown => self.scroll_pane(mouse::ScrollDirection::Down),
+                // Scroll the popup's content: `alt+</>` and, since focus has
+                // no meaning while a popup owns the screen, the vim-style
+                // `alt+k`/`alt+j` (up/down) too. Left/right stay inert.
+                SessionCommand::ScrollPaneUp
+                | SessionCommand::FocusDirection {
+                    direction: Direction::Up,
+                } => self.scroll_popup(mouse::ScrollDirection::Up, plan),
+                SessionCommand::ScrollPaneDown
+                | SessionCommand::FocusDirection {
+                    direction: Direction::Down,
+                } => self.scroll_popup(mouse::ScrollDirection::Down, plan),
                 SessionCommand::ClosePane => {
                     let pane = self.visible_popup().map(|popup| popup.pane);
                     if let Some(pane) = pane.and_then(|id| self.panes.get_mut(&id)) {
@@ -1133,9 +1150,9 @@ impl SessionActor {
     }
 
     /// Feeds wheel events to the pane in front, so a full-screen app that
-    /// tracks the mouse (claude, less) scrolls its own viewport. A no-op
-    /// when the pane isn't tracking the mouse — a shell keeps copy mode
-    /// (`alt+y`) instead of receiving stray bytes.
+    /// tracks the mouse (less, htop) scrolls its own viewport. A no-op when
+    /// the pane isn't tracking the mouse — a shell keeps copy mode (`alt+y`)
+    /// instead of receiving stray bytes.
     fn scroll_pane(&self, direction: mouse::ScrollDirection) {
         let target = self.active_target_pane();
         let Some(pane) = self.panes.get(&target) else {
@@ -1150,6 +1167,34 @@ impl SessionActor {
         ) {
             let _ = pane.input_tx.send(bytes);
         }
+    }
+
+    /// Scrolls the visible popup a few lines. A mouse-tracking TUI (less,
+    /// htop) scrolls its own viewport via a synthetic wheel event; an inline
+    /// app like claude — which tracks no mouse and keeps its history in the
+    /// pane's terminal scrollback — is scrolled by paging that scrollback
+    /// and repainting the popup over it. This is what makes `alt+j`/`alt+k`
+    /// read claude's output back without first entering copy mode.
+    fn scroll_popup(&mut self, direction: mouse::ScrollDirection, plan: &mut RenderPlan) {
+        let Some(pane_id) = self.visible_popup().map(|popup| popup.pane) else {
+            return;
+        };
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
+        let screen = pane.parser.screen();
+        if let Some(bytes) = mouse::wheel_input(
+            screen.mouse_protocol_mode(),
+            screen.mouse_protocol_encoding(),
+            direction,
+            WHEEL_NOTCHES,
+        ) {
+            let _ = pane.input_tx.send(bytes);
+            return;
+        }
+        let target = paged_scrollback(screen.scrollback(), direction, WHEEL_NOTCHES as usize);
+        pane.parser.set_scrollback(target);
+        plan.panes.insert(pane_id);
     }
 
     /// Screen rectangle the copy-mode pane occupies: the popup content
@@ -1172,6 +1217,11 @@ impl SessionActor {
     fn hide_visible_popup(&mut self) {
         for popup in &mut self.popups {
             popup.visible = false;
+            // Drop any scrollback offset left by `alt+j`/`alt+k` so the popup
+            // reopens pinned to live output rather than mid-history.
+            if let Some(pane) = self.panes.get_mut(&popup.pane) {
+                pane.parser.set_scrollback(0);
+            }
         }
         self.popup_zoomed = false;
     }
@@ -2374,6 +2424,18 @@ fn ensure_private_file(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_scroll_pages_history_and_pins_at_live() {
+        use mouse::ScrollDirection::{Down, Up};
+        // Up walks further into history; down walks back toward live output.
+        assert_eq!(paged_scrollback(0, Up, 3), 3);
+        assert_eq!(paged_scrollback(3, Up, 3), 6);
+        assert_eq!(paged_scrollback(6, Down, 3), 3);
+        // Scrolling down never underflows past the live tail.
+        assert_eq!(paged_scrollback(2, Down, 3), 0, "clamps at live output");
+        assert_eq!(paged_scrollback(0, Down, 3), 0);
+    }
 
     #[test]
     fn recognizes_common_queries() {
