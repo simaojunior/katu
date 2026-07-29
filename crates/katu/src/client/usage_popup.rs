@@ -7,6 +7,7 @@
 use std::io::Write;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use katu_core::timefmt;
 
 use crate::claude_usage::{UsageError, UsageSnapshot};
 
@@ -19,7 +20,7 @@ pub fn show(outcome: &Result<UsageSnapshot, UsageError>) {
     let mut stdout = std::io::stdout();
     loop {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-        let buffer = render(outcome, cols, rows);
+        let buffer = render(outcome, cols, rows, timefmt::now_unix());
         let _ = stdout.write_all(&buffer);
         let _ = stdout.flush();
 
@@ -38,10 +39,11 @@ pub fn show(outcome: &Result<UsageSnapshot, UsageError>) {
 }
 
 /// Builds the popup's ANSI byte buffer, centered in a `cols`×`rows` terminal.
-fn render(outcome: &Result<UsageSnapshot, UsageError>, cols: u16, rows: u16) -> Vec<u8> {
+/// `now` (Unix seconds) anchors the per-window reset countdowns.
+fn render(outcome: &Result<UsageSnapshot, UsageError>, cols: u16, rows: u16, now: u64) -> Vec<u8> {
     let width = cols.clamp(40, 72);
     let inner = (width - 2) as usize;
-    let lines = content_lines(outcome, inner);
+    let lines = content_lines(outcome, inner, now);
     // top frame + body lines + footer + bottom frame.
     let height = lines.len() as u16 + 3;
     let x = cols.saturating_sub(width) / 2;
@@ -63,14 +65,18 @@ fn render(outcome: &Result<UsageSnapshot, UsageError>, cols: u16, rows: u16) -> 
     buf
 }
 
-fn content_lines(outcome: &Result<UsageSnapshot, UsageError>, inner: usize) -> Vec<String> {
+fn content_lines(
+    outcome: &Result<UsageSnapshot, UsageError>,
+    inner: usize,
+    now: u64,
+) -> Vec<String> {
     match outcome {
-        Ok(snapshot) => snapshot_lines(snapshot, inner),
+        Ok(snapshot) => snapshot_lines(snapshot, inner, now),
         Err(error) => error_lines(error, inner),
     }
 }
 
-fn snapshot_lines(snapshot: &UsageSnapshot, inner: usize) -> Vec<String> {
+fn snapshot_lines(snapshot: &UsageSnapshot, inner: usize, now: u64) -> Vec<String> {
     let plan = snapshot.plan_label.as_deref().unwrap_or("Claude");
     let mut lines = vec![fit(&format!(" Plan: {plan}"), inner)];
     if snapshot.windows.is_empty() {
@@ -85,11 +91,25 @@ fn snapshot_lines(snapshot: &UsageSnapshot, inner: usize) -> Vec<String> {
             window.used_percent
         );
         if let Some(resets_at) = &window.resets_at {
-            detail.push_str(&format!("  resets {resets_at}"));
+            if let Some(label) = reset_label(resets_at, now) {
+                detail.push_str(&format!("  {label}"));
+            }
         }
         lines.push(fit(&detail, inner));
     }
     lines
+}
+
+/// The reset column for a window: a countdown (`resets in 3h 20m`) when the
+/// stamp parses and lies ahead, the raw stamp when it can't be parsed, and
+/// nothing once the window has already reset (a live reading refetches).
+fn reset_label(resets_at: &str, now: u64) -> Option<String> {
+    match timefmt::parse_iso8601_to_unix(resets_at) {
+        Some(instant) => {
+            timefmt::humanize_until(instant, now).map(|left| format!("resets in {left}"))
+        }
+        None => Some(format!("resets {resets_at}")),
+    }
 }
 
 fn error_lines(error: &UsageError, inner: usize) -> Vec<String> {
@@ -193,8 +213,12 @@ mod tests {
     use super::*;
     use crate::claude_usage::UsageWindow;
 
+    // A fixed "now" so the reset countdowns render deterministically:
+    // 2026-07-24T18:00:00Z, two hours before the sample window resets.
+    const NOW: u64 = 1_784_916_000;
+
     fn text(outcome: &Result<UsageSnapshot, UsageError>, cols: u16) -> String {
-        String::from_utf8(render(outcome, cols, 24)).expect("valid utf-8")
+        String::from_utf8(render(outcome, cols, 24, NOW)).expect("valid utf-8")
     }
 
     #[test]
@@ -215,8 +239,24 @@ mod tests {
             out.contains('▓') && out.contains('░'),
             "a bar is drawn: {out}"
         );
-        assert!(out.contains("resets 2026-07-24T20:00:00Z"), "{out}");
+        assert!(out.contains("resets in 2h"), "humanized countdown: {out}");
         assert!(out.contains("esc / q to close"), "footer: {out}");
+    }
+
+    #[test]
+    fn reset_label_counts_down_parses_and_hides_the_stale() {
+        // A future stamp becomes a countdown from `now`.
+        assert_eq!(
+            reset_label("2026-07-24T20:00:00Z", NOW).as_deref(),
+            Some("resets in 2h")
+        );
+        // An already-elapsed window shows no reset column.
+        assert_eq!(reset_label("2026-07-24T17:00:00Z", NOW), None);
+        // An unparseable stamp falls back to the raw value.
+        assert_eq!(
+            reset_label("whenever", NOW).as_deref(),
+            Some("resets whenever")
+        );
     }
 
     #[test]
