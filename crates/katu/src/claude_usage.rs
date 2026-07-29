@@ -105,7 +105,8 @@ pub struct UsageWindow {
     pub label: String,
     /// Percent of the window consumed, 0.0–100.0.
     pub used_percent: f64,
-    /// Absolute reset time as the API reports it (ISO-8601). Shown verbatim.
+    /// Absolute reset time as the API reports it (ISO-8601). The popup shows
+    /// it as a countdown (see `usage_popup::reset_label`).
     pub resets_at: Option<String>,
 }
 
